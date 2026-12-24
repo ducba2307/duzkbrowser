@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cookies Manager</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div>
+        <h1>Cookies Manager</h1>
+        <p id="scopeLabel" class="subtitle">Loading tab...</p>
+      </div>
+      <label class="toggle">
+        <input type="checkbox" id="allDomainsToggle">
+        <span>All domains</span>
+      </label>
+    </header>
+
+    <div class="toolbar">
+      <input type="text" id="searchInput" placeholder="Filter by name or domain...">
+      <button id="refreshBtn" class="btn secondary" title="Reload cookies">Reload</button>
+    </div>
+
+    <div class="actions">
+      <button id="exportJsonBtn" class="btn primary">Export JSON</button>
+      <button id="exportNetscapeBtn" class="btn secondary">Export Netscape</button>
+      <button id="openImportBtn" class="btn accent">Import</button>
+      <button id="clearBtn" class="btn danger">Clear</button>
+    </div>
+
+    <div id="statusBanner" class="status hidden"></div>
+
+    <div id="importPanel" class="import-panel hidden">
+      <div class="import-header">
+        <strong>Import Cookies (JSON or Netscape .txt)</strong>
+        <button id="closeImportBtn" class="btn-link">Close</button>
+      </div>
+      <input type="file" id="importFileInput" accept=".json,.txt">
+      <textarea id="importTextarea" rows="6" placeholder='Paste JSON array [{"name":"...","value":"...","domain":"..."}] or Netscape cookies.txt...'></textarea>
+      <div class="import-footer">
+        <button id="runImportBtn" class="btn primary">Apply Import</button>
+      </div>
+    </div>
+
+    <div class="stats" id="statsBar">0 cookies</div>
+    <ul id="cookieList" class="cookie-list"></ul>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

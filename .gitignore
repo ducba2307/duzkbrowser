@@ -1,0 +1,13 @@
+# Local runtime & private profile data (cookies, sessions, DPAPI secrets, backups)
+data/
+dist/
+build/
+releases/
+__pycache__/
+*.py[cod]
+*.bak
+*.tmp
+*.log
+*.corrupt-*.json
+.venv/
+.pytest_cache/

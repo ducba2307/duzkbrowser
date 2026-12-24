@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "CleanView Ad & Tracker Guard",
+  "version": "1.0.0",
+  "description": "Lightweight ad & analytics blocker to reduce proxy bandwidth usage across farming profiles.",
+  "permissions": [
+    "declarativeNetRequest"
+  ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "cleanview_rules",
+        "enabled": true,
+        "path": "rules.json"
+      }
+    ]
+  }
+}

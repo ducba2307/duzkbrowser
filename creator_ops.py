@@ -1,0 +1,1046 @@
+"""Creator Operations Engine for CloakBrowserApp.
+
+Covers 4 core workflows for managing Facebook, TikTok, YouTube, Content, and Affiliate ops:
+1. Auto-Warmup Daily Scheduler, Warmup Log Store, Checkpoint/Restriction Detector,
+   and Platform/Tag Auto-Sync from detected_accounts.
+2. Multi-Channel Content Publisher helper (Facebook, TikTok Studio, YouTube Studio)
+   combining Spintax captions, per-profile tracked Affiliate URLs, and Playwright CDP
+   pre-fill for fast review-and-post.
+3. Multi-Account Affiliate & Seeding Campaign Manager with an append-only anti-duplicate
+   ledger and CSV/XLSX reporting.
+"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+import csv
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import random
+import tempfile
+import threading
+import time
+import uuid
+from typing import Any, Callable
+
+import content_affiliate
+import manager_core as core
+from xlsx_lite import write_table as write_xlsx_table
+
+
+# ---------------------------------------------------------------------------
+# 1. Checkpoint / Logout / Restriction Detection
+# ---------------------------------------------------------------------------
+
+_CHECKPOINT_URL_PATTERNS: tuple[tuple[str, str, str], ...] = (
+    ("facebook.com/checkpoint", "Checkpoint", "URL checkpoint Facebook"),
+    ("facebook.com/login", "Chưa đăng nhập", "Chuyển hướng về trang đăng nhập Facebook"),
+    ("facebook.com/disabled", "Die", "Tài khoản Facebook bị vô hiệu hóa"),
+    ("facebook.com/suspended", "Die", "Tài khoản Facebook bị đình chỉ"),
+    ("tiktok.com/login", "Chưa đăng nhập", "Chuyển hướng về trang đăng nhập TikTok"),
+    ("accounts.google.com/v3/signin", "Chưa đăng nhập", "Yêu cầu đăng nhập lại Google/YouTube"),
+    ("accounts.google.com/signin", "Chưa đăng nhập", "Yêu cầu đăng nhập lại Google/YouTube"),
+    ("accounts.google.com/ServiceLogin", "Chưa đăng nhập", "Yêu cầu đăng nhập lại Google/YouTube"),
+    ("accounts.google.com/disabled", "Die", "Tài khoản Google bị vô hiệu hóa"),
+    ("shopee.vn/buyer/login", "Chưa đăng nhập", "Yêu cầu đăng nhập lại Shopee"),
+    ("instagram.com/accounts/login", "Chưa đăng nhập", "Chuyển hướng về đăng nhập Instagram"),
+    ("instagram.com/challenge", "Checkpoint", "Instagram yêu cầu xác minh (challenge)"),
+)
+
+_TEXT_SIGNALS: tuple[tuple[str, str, str], ...] = (
+    ("we suspended your account", "Die", "Tài khoản bị đình chỉ"),
+    ("your account has been disabled", "Die", "Tài khoản bị vô hiệu hóa"),
+    ("tài khoản của bạn đã bị vô hiệu hóa", "Die", "Tài khoản bị vô hiệu hóa"),
+    ("tài khoản của bạn đã bị khóa", "Checkpoint", "Tài khoản bị khóa / checkpoint"),
+    ("we locked your account", "Checkpoint", "Tài khoản bị khóa / checkpoint"),
+    ("confirm your identity", "Checkpoint", "Yêu cầu xác minh danh tính"),
+    ("xác nhận danh tính của bạn", "Checkpoint", "Yêu cầu xác minh danh tính"),
+    ("enter the login code", "Checkpoint", "Yêu cầu mã xác minh đăng nhập"),
+    ("account is currently suspended", "Die", "Tài khoản đang bị đình chỉ"),
+    ("permanently banned", "Die", "Tài khoản bị cấm vĩnh viễn"),
+    ("account restricted", "Hạn chế", "Tài khoản bị hạn chế tính năng"),
+    ("tài khoản bị hạn chế", "Hạn chế", "Tài khoản bị hạn chế tính năng"),
+    ("temporarily blocked", "Hạn chế", "Tạm thời bị chặn thao tác"),
+    ("tạm thời bị chặn", "Hạn chế", "Tạm thời bị chặn thao tác"),
+    ("verify to continue", "Checkpoint", "Yêu cầu xác minh/CAPTCHA"),
+)
+
+
+def detect_account_health_from_page(
+    url: str,
+    title: str = "",
+    body_text: str = "",
+    platform: str = "",
+) -> dict[str, Any]:
+    """Classify account health from live page URL, title, and visible body text."""
+    url_low = str(url or "").strip().lower()
+    combined_text = f"{title or ''}\n{body_text or ''}".lower()
+
+    signals: list[str] = []
+    detected_status = "Live"
+    reason = "Hoạt động bình thường"
+
+    # Priority order: Die > Checkpoint > Hạn chế > Chưa đăng nhập > Live
+    priority = {"Live": 0, "Chưa đăng nhập": 1, "Hạn chế": 2, "Checkpoint": 3, "Die": 4}
+
+    def _consider(status: str, msg: str) -> None:
+        nonlocal detected_status, reason
+        signals.append(msg)
+        if priority.get(status, 0) > priority.get(detected_status, 0):
+            detected_status = status
+            reason = msg
+
+    for pattern, st, msg in _CHECKPOINT_URL_PATTERNS:
+        if pattern in url_low:
+            _consider(st, msg)
+
+    for phrase, st, msg in _TEXT_SIGNALS:
+        if phrase in combined_text:
+            _consider(st, msg)
+
+    # Map "Chưa đăng nhập" to Checkpoint or keep distinct for callers
+    suggested_account_status = (
+        "Checkpoint" if detected_status == "Chưa đăng nhập" else detected_status
+    )
+    return {
+        "status": detected_status,
+        "suggested_account_status": suggested_account_status,
+        "reason": reason,
+        "signals": signals,
+        "url": str(url or ""),
+        "platform": str(platform or ""),
+        "checked_at": datetime.now().isoformat(timespec="seconds"),
+    }
+
+
+def check_page_health_playwright(page: Any, platform: str = "") -> dict[str, Any]:
+    """Inspect a live Playwright Page and return account health verdict."""
+    url = ""
+    title = ""
+    body_text = ""
+    with suppress(Exception):
+        url = str(page.url or "")
+    with suppress(Exception):
+        title = str(page.title() or "")
+    with suppress(Exception):
+        body_text = str(
+            page.evaluate("() => (document.body ? document.body.innerText.slice(0, 2500) : '')") or ""
+        )
+    return detect_account_health_from_page(url, title, body_text, platform=platform)
+
+
+# ---------------------------------------------------------------------------
+# 2. Auto-Sync Platform & Tags from detected_accounts
+# ---------------------------------------------------------------------------
+
+_PLATFORM_DISPLAY_MAP: dict[str, str] = {
+    "facebook": "Facebook",
+    "tiktok": "TikTok",
+    "youtube": "YouTube",
+    "shopee": "Shopee",
+    "google": "Google",
+    "instagram": "Instagram",
+    "threads": "Threads",
+}
+
+_PLATFORM_PRIORITY: tuple[str, ...] = (
+    "facebook",
+    "tiktok",
+    "youtube",
+    "shopee",
+    "instagram",
+    "threads",
+    "google",
+)
+
+
+def sync_platforms_from_detected_accounts(
+    store: core.ProfileStore,
+    *,
+    profile_ids: list[str] | None = None,
+    overwrite_existing: bool = False,
+) -> dict[str, Any]:
+    """Update profile.platform and platform tags based on detected_accounts."""
+    target_set = set(profile_ids) if profile_ids else None
+    updated_count = 0
+    details: list[dict[str, Any]] = []
+
+    for profile in store.profiles:
+        pid = str(profile.get("id") or "")
+        if target_set is not None and pid not in target_set:
+            continue
+        detected = profile.get("detected_accounts")
+        if not isinstance(detected, dict) or not detected:
+            continue
+
+        active_keys = [
+            k.lower()
+            for k, v in detected.items()
+            if isinstance(v, dict) and (v.get("logged_in") or v.get("identifier") or v.get("uid"))
+        ]
+        if not active_keys:
+            continue
+
+        # Pick primary platform by priority
+        chosen_key = next((k for k in _PLATFORM_PRIORITY if k in active_keys), active_keys[0])
+        chosen_platform = _PLATFORM_DISPLAY_MAP.get(chosen_key, chosen_key.capitalize())
+
+        changed = False
+        current_platform = str(profile.get("platform") or "").strip()
+        if overwrite_existing or not current_platform or current_platform.lower() in ("khác", "other"):
+            if current_platform != chosen_platform:
+                profile["platform"] = chosen_platform
+                changed = True
+
+        # Add clean platform tags without duplicating existing ones
+        existing_tags = [str(t).strip() for t in (profile.get("tags") or []) if str(t).strip()]
+        seen_cf = {t.casefold() for t in existing_tags}
+        for key in active_keys:
+            tag_name = _PLATFORM_DISPLAY_MAP.get(key, key.capitalize())
+            if tag_name.casefold() not in seen_cf:
+                existing_tags.append(tag_name)
+                seen_cf.add(tag_name.casefold())
+                changed = True
+        if changed:
+            profile["tags"] = existing_tags
+            updated_count += 1
+            details.append(
+                {
+                    "profile_id": pid,
+                    "name": profile.get("name", ""),
+                    "platform": profile["platform"],
+                    "tags": list(existing_tags),
+                }
+            )
+
+    if updated_count:
+        store.save()
+    return {"ok": True, "updated": updated_count, "details": details}
+
+
+# ---------------------------------------------------------------------------
+# 3. Auto-Warmup Daily Scheduler & Daily Warmup Log Store
+# ---------------------------------------------------------------------------
+
+def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".ops_", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp_name, path)
+    except Exception:
+        with suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
+DEFAULT_WARMUP_SCHEDULE: dict[str, Any] = {
+    "enabled": False,
+    "daily_time": "09:00",
+    "max_profiles_per_run": 6,
+    "concurrency": 2,
+    "headless": False,
+    "platform_filter": "Tất cả nền tảng",
+    "auto_check_checkpoint": True,
+    "last_run_date": "",
+    "last_run_at": "",
+    "last_summary": "",
+}
+
+
+class WarmupScheduleStore:
+    """Persists daily auto-warmup schedule settings in data/warmup_schedule.json."""
+
+    def __init__(self, path: str | Path | None = None) -> None:
+        self.path = Path(path) if path else (core.DATA_ROOT / "warmup_schedule.json")
+        self._lock = threading.RLock()
+
+    def load(self) -> dict[str, Any]:
+        with self._lock:
+            cfg = dict(DEFAULT_WARMUP_SCHEDULE)
+            if not self.path.exists():
+                return cfg
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    cfg.update(raw)
+            except Exception:
+                pass
+            return cfg
+
+    def save(self, updates: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            cfg = self.load()
+            for key in DEFAULT_WARMUP_SCHEDULE:
+                if key in updates:
+                    cfg[key] = updates[key]
+            # Validate HH:MM
+            t_str = str(cfg.get("daily_time") or "09:00").strip()
+            try:
+                hh, mm = [int(p) for p in t_str.split(":", 1)]
+                if not (0 <= hh <= 23 and 0 <= mm <= 59):
+                    raise ValueError
+                cfg["daily_time"] = f"{hh:02d}:{mm:02d}"
+            except Exception:
+                cfg["daily_time"] = "09:00"
+            cfg["enabled"] = bool(cfg.get("enabled", False))
+            cfg["headless"] = bool(cfg.get("headless", False))
+            cfg["auto_check_checkpoint"] = bool(cfg.get("auto_check_checkpoint", True))
+            cfg["max_profiles_per_run"] = max(1, min(50, int(cfg.get("max_profiles_per_run") or 6)))
+            cfg["concurrency"] = max(1, min(4, int(cfg.get("concurrency") or 2)))
+            _atomic_write_json(self.path, cfg)
+            return cfg
+
+    def is_due(self, now: datetime | None = None) -> bool:
+        cfg = self.load()
+        if not cfg.get("enabled"):
+            return False
+        current = now or datetime.now()
+        today = current.strftime("%Y-%m-%d")
+        if str(cfg.get("last_run_date") or "") == today:
+            return False
+        hh, mm = [int(p) for p in str(cfg.get("daily_time") or "09:00").split(":", 1)]
+        target = current.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        return current >= target
+
+    def mark_ran(self, summary: str = "", now: datetime | None = None) -> dict[str, Any]:
+        current = now or datetime.now()
+        return self.save(
+            {
+                "last_run_date": current.strftime("%Y-%m-%d"),
+                "last_run_at": current.isoformat(timespec="seconds"),
+                "last_summary": str(summary or ""),
+            }
+        )
+
+
+class WarmupLogStore:
+    """Append-only daily warm-up & health-check history in data/warmup_logs.jsonl."""
+
+    def __init__(self, path: str | Path | None = None) -> None:
+        self.path = Path(path) if path else (core.DATA_ROOT / "warmup_logs.jsonl")
+        self._lock = threading.RLock()
+
+    def append(
+        self,
+        *,
+        profile_id: str,
+        profile_name: str,
+        platform: str,
+        preset_name: str,
+        status: str,
+        health_status: str = "Live",
+        detail: str = "",
+        timestamp: str | None = None,
+    ) -> dict[str, Any]:
+        entry = {
+            "timestamp": timestamp or datetime.now().isoformat(timespec="seconds"),
+            "date": (timestamp or datetime.now().isoformat(timespec="seconds"))[:10],
+            "profile_id": str(profile_id),
+            "profile_name": str(profile_name),
+            "platform": str(platform),
+            "preset_name": str(preset_name),
+            "status": str(status),
+            "health_status": str(health_status),
+            "detail": str(detail),
+        }
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            core.rotate_jsonl_if_needed(self.path)
+            with self.path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        return entry
+
+    def list_logs(self, *, date: str = "", limit: int = 100) -> list[dict[str, Any]]:
+        if not self.path.exists():
+            return []
+        rows: list[dict[str, Any]] = []
+        with self._lock:
+            for line in self.path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                with suppress(json.JSONDecodeError):
+                    obj = json.loads(line)
+                    if date and obj.get("date") != date:
+                        continue
+                    rows.append(obj)
+        rows.reverse()
+        return rows[: max(1, int(limit))]
+
+    def daily_summary(self, date: str | None = None) -> dict[str, Any]:
+        target_date = date or datetime.now().strftime("%Y-%m-%d")
+        rows = self.list_logs(date=target_date, limit=5000)
+        return {
+            "date": target_date,
+            "total_runs": len(rows),
+            "ok": sum(1 for r in rows if r.get("status") == "ok"),
+            "failed": sum(1 for r in rows if r.get("status") == "failed"),
+            "checkpoints": sum(1 for r in rows if r.get("health_status") in ("Checkpoint", "Die", "Hạn chế")),
+        }
+
+
+# ---------------------------------------------------------------------------
+# 4. Multi-Channel Content Publisher (FB / TikTok Studio / YouTube Studio)
+# ---------------------------------------------------------------------------
+
+PUBLISHER_DESTINATIONS: dict[str, dict[str, Any]] = {
+    "Facebook": {
+        "url": "https://www.facebook.com/",
+        "file_selector": 'input[type="file"]',
+        "caption_selectors": [
+            'div[role="textbox"][contenteditable="true"]',
+            'div[aria-label*="nghĩ gì"]',
+            'div[aria-label*="on your mind"]',
+        ],
+        "notes": "Mở Facebook Home; nếu ô đăng bài chưa bung, bấm 'Bạn đang nghĩ gì?' rồi dán caption đã tự copy vào clipboard.",
+    },
+    "TikTok Studio": {
+        "url": "https://www.tiktok.com/tiktokstudio/upload",
+        "file_selector": 'input[type="file"][accept*="video"], input[type="file"]',
+        "caption_selectors": [
+            'div[contenteditable="true"][role="textbox"]',
+            'div.public-DraftEditor-content[contenteditable="true"]',
+            'div[contenteditable="true"]',
+        ],
+        "notes": "Mở TikTok Studio Upload, tự nạp file video và điền caption/hashtag + link Affiliate nếu có.",
+    },
+    "YouTube Studio": {
+        "url": "https://studio.youtube.com/",
+        "file_selector": 'input[type="file"][name="Filedata"], input[type="file"]',
+        "caption_selectors": [
+            '#description-textarea #textbox',
+            'div[aria-label*="description" i]',
+            'div[aria-label*="mô tả" i]',
+        ],
+        "notes": "Mở YouTube Studio; bấm nút Tạo (Create) -> Tải video lên nếu form upload chưa tự mở.",
+    },
+}
+
+
+def build_publish_package(
+    profile: dict[str, Any],
+    *,
+    platform: str,
+    caption_template: str,
+    title_template: str = "",
+    affiliate_base_url: str = "",
+    affiliate_source: str = "",
+    affiliate_sub_id: str = "",
+    hashtags: str = "",
+    media_paths: list[str] | None = None,
+    variables: dict[str, Any] | None = None,
+    rng: random.Random | None = None,
+) -> dict[str, Any]:
+    """Render Spintax title/caption + per-profile tracked affiliate URL into a ready publish package."""
+    plat_key = str(platform or "Facebook").strip()
+    if plat_key not in PUBLISHER_DESTINATIONS:
+        for k in PUBLISHER_DESTINATIONS:
+            if k.lower().startswith(plat_key.lower()):
+                plat_key = k
+                break
+        else:
+            plat_key = "Facebook"
+
+    pname = str(profile.get("name") or "profile").strip()
+    tracked_url = ""
+    if str(affiliate_base_url or "").strip():
+        tracked_url = content_affiliate.build_tracked_affiliate_url(
+            affiliate_base_url,
+            profile_name=pname,
+            utm_source=affiliate_source or plat_key.lower().replace(" ", "_"),
+            sub_id=affiliate_sub_id,
+        )
+
+    merged_vars = {
+        "profile_name": pname,
+        "account_username": str(profile.get("account_username") or ""),
+        "affiliate_url": tracked_url,
+        **(variables or {}),
+    }
+    rendered_title = content_affiliate.render_spintax(title_template, variables=merged_vars, rng=rng).strip()
+    rendered_caption = content_affiliate.render_spintax(caption_template, variables=merged_vars, rng=rng).strip()
+
+    if tracked_url and tracked_url not in rendered_caption:
+        rendered_caption = f"{rendered_caption}\n\n🔗 {tracked_url}".strip()
+
+    clean_tags = str(hashtags or "").strip()
+    if clean_tags and clean_tags not in rendered_caption:
+        rendered_caption = f"{rendered_caption}\n{clean_tags}".strip()
+
+    valid_media = [str(Path(m).resolve()) for m in (media_paths or []) if str(m or "").strip() and Path(m).is_file()]
+    dest = PUBLISHER_DESTINATIONS[plat_key]
+
+    return {
+        "ok": True,
+        "platform": plat_key,
+        "target_url": dest["url"],
+        "profile_id": str(profile.get("id") or ""),
+        "profile_name": pname,
+        "title": rendered_title,
+        "caption": rendered_caption,
+        "tracked_url": tracked_url,
+        "media_paths": valid_media,
+        "notes": dest["notes"],
+    }
+
+
+def prepare_publish_via_cdp(
+    *,
+    debug_port: int | None = None,
+    ws_endpoint: str | None = None,
+    package: dict[str, Any],
+    timeout_ms: int = 30000,
+) -> dict[str, Any]:
+    """Open target creator studio in running browser via CDP and pre-fill media/caption for review."""
+    from playwright.sync_api import sync_playwright
+
+    endpoint = ws_endpoint or (f"http://127.0.0.1:{int(debug_port)}" if debug_port else "")
+    if not endpoint:
+        raise ValueError("Thiếu debug_port hoặc ws_endpoint của hồ sơ đang chạy.")
+
+    plat = str(package.get("platform") or "Facebook")
+    dest = PUBLISHER_DESTINATIONS.get(plat, PUBLISHER_DESTINATIONS["Facebook"])
+    target_url = str(package.get("target_url") or dest["url"])
+    media_paths = list(package.get("media_paths") or [])
+    caption = str(package.get("caption") or "")
+
+    file_uploaded = False
+    caption_filled = False
+    health: dict[str, Any] = {}
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.connect_over_cdp(endpoint)
+        ctx = browser.contexts[0]
+        page = ctx.new_page()
+        page.goto(target_url, wait_until="domcontentloaded", timeout=int(timeout_ms))
+        page.wait_for_timeout(1800)
+
+        health = check_page_health_playwright(page, platform=plat)
+        if health.get("status") == "Live":
+            if media_paths:
+                with suppress(Exception):
+                    f_input = page.locator(dest["file_selector"]).first
+                    if f_input.count() > 0:
+                        f_input.set_input_files(media_paths if len(media_paths) > 1 else media_paths[0])
+                        file_uploaded = True
+                        page.wait_for_timeout(1500)
+            if caption:
+                for sel in dest["caption_selectors"]:
+                    try:
+                        loc = page.locator(sel).first
+                        if loc.count() > 0 and loc.is_visible():
+                            loc.click(timeout=3000)
+                            page.keyboard.insert_text(caption)
+                            caption_filled = True
+                            break
+                    except Exception:
+                        continue
+        final_url = page.url
+
+    return {
+        "ok": True,
+        "platform": plat,
+        "url": final_url,
+        "file_uploaded": file_uploaded,
+        "caption_filled": caption_filled,
+        "health": health,
+        "caption": caption,
+        "tracked_url": package.get("tracked_url", ""),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 5. Multi-Account Affiliate & Seeding Campaigns + Anti-Duplicate Ledger
+# ---------------------------------------------------------------------------
+
+class CampaignStore:
+    """Stores seeding/affiliate campaigns in data/campaigns.json."""
+
+    def __init__(self, path: str | Path | None = None) -> None:
+        self.path = Path(path) if path else (core.DATA_ROOT / "campaigns.json")
+        self._lock = threading.RLock()
+        self.campaigns: list[dict[str, Any]] = []
+        self.load()
+
+    def load(self) -> list[dict[str, Any]]:
+        with self._lock:
+            if not self.path.exists():
+                self.campaigns = []
+                return []
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+                items = raw.get("campaigns", []) if isinstance(raw, dict) else []
+                self.campaigns = [dict(x) for x in items if isinstance(x, dict)]
+            except Exception:
+                self.campaigns = []
+            return list(self.campaigns)
+
+    def save(self) -> None:
+        with self._lock:
+            _atomic_write_json(self.path, {"version": 1, "campaigns": self.campaigns})
+
+    def get(self, campaign_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            return next((c for c in self.campaigns if c.get("id") == campaign_id), None)
+
+    def upsert(self, data: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            name = str(data.get("name") or "").strip()
+            if not name:
+                raise ValueError("Tên chiến dịch không được để trống.")
+            targets_raw = data.get("target_urls") or []
+            if isinstance(targets_raw, str):
+                targets = [u.strip() for u in targets_raw.splitlines() if u.strip()]
+            else:
+                targets = [str(u).strip() for u in targets_raw if str(u).strip()]
+            now = datetime.now().isoformat(timespec="seconds")
+            cid = str(data.get("id") or "").strip()
+            existing = self.get(cid) if cid else None
+            record = {
+                "id": existing["id"] if existing else str(uuid.uuid4()),
+                "name": name,
+                "platform": str(data.get("platform") or "Facebook").strip(),
+                "action_type": str(data.get("action_type") or "comment").strip(),
+                "target_urls": targets,
+                "caption_template": str(data.get("caption_template") or "").strip(),
+                "affiliate_base_url": str(data.get("affiliate_base_url") or "").strip(),
+                "affiliate_source": str(data.get("affiliate_source") or "").strip(),
+                "hashtags": str(data.get("hashtags") or "").strip(),
+                "profile_ids": [str(pid) for pid in (data.get("profile_ids") or []) if str(pid).strip()],
+                "delay_min_sec": max(1, int(data.get("delay_min_sec") or 5)),
+                "delay_max_sec": max(2, int(data.get("delay_max_sec") or 15)),
+                "created_at": existing["created_at"] if existing else now,
+                "updated_at": now,
+            }
+            if existing:
+                existing.update(record)
+                out = existing
+            else:
+                self.campaigns.append(record)
+                out = record
+            self.save()
+            return dict(out)
+
+    def remove(self, campaign_id: str) -> bool:
+        with self._lock:
+            before = len(self.campaigns)
+            self.campaigns = [c for c in self.campaigns if c.get("id") != campaign_id]
+            if len(self.campaigns) != before:
+                self.save()
+                return True
+            return False
+
+
+class CampaignLedger:
+    """Append-only anti-duplicate action ledger in data/campaign_history.jsonl."""
+
+    def __init__(self, path: str | Path | None = None) -> None:
+        self.path = Path(path) if path else (core.DATA_ROOT / "campaign_history.jsonl")
+        self._lock = threading.RLock()
+
+    @staticmethod
+    def _norm_url(url: str) -> str:
+        return str(url or "").strip().rstrip("/").lower()
+
+    def list_records(self, *, campaign_id: str = "", limit: int = 2000) -> list[dict[str, Any]]:
+        if not self.path.exists():
+            return []
+        rows: list[dict[str, Any]] = []
+        with self._lock:
+            for line in self.path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                with suppress(json.JSONDecodeError):
+                    obj = json.loads(line)
+                    if campaign_id and obj.get("campaign_id") != campaign_id:
+                        continue
+                    rows.append(obj)
+        rows.reverse()
+        return rows[: max(1, int(limit))]
+
+    def has_completed(self, profile_id: str, target_url: str, *, campaign_id: str = "") -> bool:
+        norm = self._norm_url(target_url)
+        for rec in self.list_records(campaign_id=campaign_id, limit=10000):
+            if (
+                rec.get("status") == "ok"
+                and rec.get("profile_id") == profile_id
+                and self._norm_url(rec.get("target_url", "")) == norm
+            ):
+                return True
+        return False
+
+    def record_action(
+        self,
+        *,
+        campaign_id: str,
+        campaign_name: str,
+        profile_id: str,
+        profile_name: str,
+        platform: str,
+        target_url: str,
+        rendered_text: str,
+        tracked_url: str = "",
+        status: str = "ok",
+        error: str = "",
+    ) -> dict[str, Any]:
+        entry = {
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "campaign_id": str(campaign_id),
+            "campaign_name": str(campaign_name),
+            "profile_id": str(profile_id),
+            "profile_name": str(profile_name),
+            "platform": str(platform),
+            "target_url": str(target_url),
+            "rendered_text": str(rendered_text),
+            "tracked_url": str(tracked_url),
+            "status": str(status),
+            "error": str(error),
+        }
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            core.rotate_jsonl_if_needed(self.path)
+            with self.path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        return entry
+
+    def _completed_pairs_set(self, *, campaign_id: str = "") -> set[tuple[str, str]]:
+        """Load all completed (profile_id, normalized_url) pairs in a single disk scan."""
+        return {
+            (str(rec.get("profile_id") or ""), self._norm_url(rec.get("target_url", "")))
+            for rec in self.list_records(campaign_id=campaign_id, limit=50000)
+            if rec.get("status") == "ok"
+        }
+
+    def plan_tasks(
+        self,
+        campaign: dict[str, Any],
+        profiles: list[dict[str, Any]],
+        *,
+        rng: random.Random | None = None,
+    ) -> dict[str, Any]:
+        """Generate de-duplicated (profile, target_url, rendered_text, tracked_url) task plan."""
+        selected_ids = set(campaign.get("profile_ids") or [])
+        eligible = [
+            p
+            for p in profiles
+            if (not selected_ids or p.get("id") in selected_ids)
+            and str(p.get("account_status") or "").strip().lower() not in ("checkpoint", "die")
+        ]
+        targets = [u for u in (campaign.get("target_urls") or []) if str(u).strip()]
+        cid = str(campaign.get("id") or "")
+
+        completed_pairs = self._completed_pairs_set()
+        tasks: list[dict[str, Any]] = []
+        skipped_duplicates = 0
+        for prof in eligible:
+            pid = str(prof.get("id") or "")
+            for url in targets:
+                if (pid, self._norm_url(url)) in completed_pairs:
+                    skipped_duplicates += 1
+                    continue
+                pkg = build_publish_package(
+                    prof,
+                    platform=str(campaign.get("platform") or "Facebook"),
+                    caption_template=str(campaign.get("caption_template") or ""),
+                    affiliate_base_url=str(campaign.get("affiliate_base_url") or ""),
+                    affiliate_source=str(campaign.get("affiliate_source") or ""),
+                    hashtags=str(campaign.get("hashtags") or ""),
+                    rng=rng,
+                )
+                tasks.append(
+                    {
+                        "campaign_id": cid,
+                        "campaign_name": str(campaign.get("name") or ""),
+                        "profile_id": pid,
+                        "profile_name": str(prof.get("name") or ""),
+                        "platform": str(campaign.get("platform") or "Facebook"),
+                        "target_url": url,
+                        "rendered_text": pkg["caption"],
+                        "tracked_url": pkg["tracked_url"],
+                    }
+                )
+        return {
+            "ok": True,
+            "campaign_id": cid,
+            "planned_count": len(tasks),
+            "skipped_duplicates": skipped_duplicates,
+            "tasks": tasks,
+        }
+
+    def export_report(self, output_path: str | Path, *, campaign_id: str = "") -> dict[str, Any]:
+        """Export campaign history ledger to CSV or XLSX."""
+        target = Path(output_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        rows = self.list_records(campaign_id=campaign_id, limit=50000)
+        headers = [
+            "timestamp",
+            "campaign_name",
+            "profile_name",
+            "platform",
+            "target_url",
+            "tracked_url",
+            "rendered_text",
+            "status",
+            "error",
+        ]
+        table_rows = [[str(r.get(h) or "") for h in headers] for r in rows]
+        if target.suffix.lower() == ".xlsx":
+            write_xlsx_table(target, headers, table_rows, sheet_name="CampaignReport")
+        else:
+            with target.open("w", encoding="utf-8-sig", newline="") as fh:
+                writer = csv.writer(fh)
+                writer.writerow(headers)
+                writer.writerows(table_rows)
+        return {"ok": True, "path": str(target), "rows": len(table_rows)}
+
+
+# ---------------------------------------------------------------------------
+# 6. Automated Seeding & Affiliate Campaign Runner
+# ---------------------------------------------------------------------------
+
+COMMENT_INPUT_SELECTORS: dict[str, list[str]] = {
+    "Facebook": [
+        'div[role="textbox"][contenteditable="true"][aria-label*="bình luận" i]',
+        'div[role="textbox"][contenteditable="true"][aria-label*="comment" i]',
+        'div[role="textbox"][contenteditable="true"]',
+    ],
+    "TikTok": [
+        'div[data-e2e="comment-input"] div[contenteditable="true"]',
+        'div[contenteditable="true"][role="textbox"]',
+        'div.public-DraftEditor-content[contenteditable="true"]',
+    ],
+    "YouTube": [
+        '#contenteditable-root[contenteditable="true"]',
+        'yt-formatted-string#contenteditable-root',
+        'div[aria-label*="comment" i][contenteditable="true"]',
+        'div[aria-label*="bình luận" i][contenteditable="true"]',
+    ],
+}
+
+
+def _resolve_comment_selectors(platform: str) -> list[str]:
+    plat = str(platform or "Facebook").strip()
+    if plat in COMMENT_INPUT_SELECTORS:
+        return COMMENT_INPUT_SELECTORS[plat]
+    plat_low = plat.lower()
+    for key, selectors in COMMENT_INPUT_SELECTORS.items():
+        if plat_low.startswith(key.lower()) or key.lower() in plat_low:
+            return selectors
+    return COMMENT_INPUT_SELECTORS["Facebook"]
+
+
+def execute_seeding_task_cdp(
+    *,
+    task: dict[str, Any],
+    debug_port: int | None = None,
+    ws_endpoint: str | None = None,
+    auto_submit: bool = False,
+    timeout_ms: int = 30000,
+) -> dict[str, Any]:
+    """Execute a single seeding/comment task in a running browser profile via CDP."""
+    from playwright.sync_api import sync_playwright
+
+    endpoint = ws_endpoint or (f"http://127.0.0.1:{int(debug_port)}" if debug_port else "")
+    if not endpoint:
+        raise ValueError("Thiếu debug_port hoặc ws_endpoint của hồ sơ đang chạy.")
+
+    target_url = str(task.get("target_url") or "").strip()
+    if not target_url:
+        raise ValueError("Thiếu target_url trong tác vụ seeding.")
+
+    platform = str(task.get("platform") or "Facebook").strip()
+    rendered_text = str(task.get("rendered_text") or "")
+    selectors = _resolve_comment_selectors(platform)
+
+    comment_filled = False
+    submitted = False
+    health: dict[str, Any] = {}
+    final_url = target_url
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.connect_over_cdp(endpoint)
+        ctx = browser.contexts[0] if browser.contexts else browser.new_context()
+        page = ctx.new_page()
+        page.goto(target_url, wait_until="domcontentloaded", timeout=int(timeout_ms))
+        page.wait_for_timeout(1800)
+
+        health = check_page_health_playwright(page, platform=platform)
+        if health.get("status") != "Live":
+            return {
+                "ok": False,
+                "health": health,
+                "error": f"Account {health['status']}: {health['reason']}",
+            }
+
+        if platform.lower().startswith("youtube"):
+            with suppress(Exception):
+                placeholder = page.locator("#simplebox-placeholder, #placeholder-area").first
+                if placeholder.count() > 0 and placeholder.is_visible():
+                    placeholder.click(timeout=3000)
+                    page.wait_for_timeout(500)
+
+        for sel in selectors:
+            try:
+                loc = page.locator(sel).first
+                if loc.count() > 0 and loc.is_visible():
+                    loc.click(timeout=3000)
+                    if rendered_text:
+                        page.keyboard.insert_text(rendered_text)
+                    comment_filled = True
+                    if auto_submit:
+                        clicked_submit = False
+                        if platform.lower().startswith("youtube"):
+                            with suppress(Exception):
+                                btn = page.locator("#submit-button button, #submit-button").first
+                                if btn.count() > 0 and btn.is_visible():
+                                    btn.click(timeout=3000)
+                                    clicked_submit = True
+                        if not clicked_submit:
+                            page.keyboard.press("Enter")
+                        page.wait_for_timeout(1500)
+                        submitted = True
+                    break
+            except Exception:
+                continue
+
+        final_url = str(page.url or target_url)
+
+    return {
+        "ok": True,
+        "url": final_url,
+        "comment_filled": comment_filled,
+        "submitted": submitted,
+        "health": health,
+    }
+
+
+def run_campaign_tasks(
+    campaign: dict[str, Any],
+    profiles: list[dict[str, Any]],
+    *,
+    ledger: CampaignLedger,
+    runner_fn: Callable[[dict[str, Any]], dict[str, Any]],
+    max_concurrent: int = 2,
+    stop_event: threading.Event | None = None,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+    rng: random.Random | None = None,
+) -> dict[str, Any]:
+    """Execute planned anti-duplicate campaign tasks with bounded concurrency, jitter, and ledger recording."""
+    plan = ledger.plan_tasks(campaign, profiles, rng=rng)
+    tasks: list[dict[str, Any]] = list(plan.get("tasks") or [])
+    skipped_duplicates = int(plan.get("skipped_duplicates") or 0)
+    campaign_id = str(campaign.get("id") or plan.get("campaign_id") or "")
+    total = len(tasks)
+
+    if total == 0:
+        return {
+            "ok": True,
+            "campaign_id": campaign_id,
+            "total": 0,
+            "ok_count": 0,
+            "failed_count": 0,
+            "skipped_count": 0,
+            "skipped_duplicates": skipped_duplicates,
+            "results": [],
+        }
+
+    workers = max(1, min(4, int(max_concurrent)))
+    raw_min = campaign.get("delay_min_sec")
+    raw_max = campaign.get("delay_max_sec")
+    delay_min = max(0.0, float(5.0 if raw_min is None else raw_min))
+    delay_max = max(delay_min, float(15.0 if raw_max is None else raw_max))
+
+    rand = rng if rng is not None else random.Random()
+    state_lock = threading.Lock()
+    results: list[dict[str, Any] | None] = [None] * total
+    counters = {"completed": 0, "ok": 0, "failed": 0, "skipped": 0}
+
+    def _is_stopped() -> bool:
+        return bool(stop_event is not None and stop_event.is_set())
+
+    def _wait_jitter(seconds: float) -> None:
+        if seconds <= 0:
+            return
+        if sleep_fn is not None:
+            sleep_fn(seconds)
+        elif stop_event is not None:
+            stop_event.wait(seconds)
+        else:
+            time.sleep(seconds)
+
+    def _emit_progress(task: dict[str, Any], res: dict[str, Any], outcome: str, idx: int) -> None:
+        with state_lock:
+            counters["completed"] += 1
+            counters[outcome] += 1
+            results[idx] = {"task": task, "result": res, "status": outcome}
+            payload = {
+                "completed": counters["completed"],
+                "total": total,
+                "ok": counters["ok"],
+                "failed": counters["failed"],
+                "skipped": counters["skipped"],
+                "task": task,
+                "result": res,
+            }
+            if on_progress is not None:
+                on_progress(payload)
+
+    def _run_one(idx: int, task: dict[str, Any]) -> None:
+        if _is_stopped():
+            _emit_progress(task, {"ok": False, "skipped": True, "error": "Stopped"}, "skipped", idx)
+            return
+
+        if idx > 0 and delay_max > 0:
+            with state_lock:
+                delay = rand.uniform(delay_min, delay_max)
+            _wait_jitter(delay)
+            if _is_stopped():
+                _emit_progress(task, {"ok": False, "skipped": True, "error": "Stopped"}, "skipped", idx)
+                return
+
+        try:
+            raw_res = runner_fn(task)
+            res = dict(raw_res) if isinstance(raw_res, dict) else {"ok": bool(raw_res)}
+        except Exception as exc:
+            res = {"ok": False, "error": str(exc)}
+
+        is_ok = bool(res.get("ok"))
+        status = "ok" if is_ok else "failed"
+        error_msg = "" if is_ok else str(res.get("error") or "Task failed")
+
+        ledger.record_action(
+            campaign_id=str(task.get("campaign_id") or campaign_id),
+            campaign_name=str(task.get("campaign_name") or campaign.get("name") or ""),
+            profile_id=str(task.get("profile_id") or ""),
+            profile_name=str(task.get("profile_name") or ""),
+            platform=str(task.get("platform") or campaign.get("platform") or "Facebook"),
+            target_url=str(task.get("target_url") or ""),
+            rendered_text=str(task.get("rendered_text") or ""),
+            tracked_url=str(task.get("tracked_url") or ""),
+            status=status,
+            error=error_msg,
+        )
+        _emit_progress(task, res, status, idx)
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = [executor.submit(_run_one, idx, task) for idx, task in enumerate(tasks)]
+        for fut in futures:
+            fut.result()
+
+    return {
+        "ok": True,
+        "campaign_id": campaign_id,
+        "total": total,
+        "ok_count": counters["ok"],
+        "failed_count": counters["failed"],
+        "skipped_count": counters["skipped"],
+        "skipped_duplicates": skipped_duplicates,
+        "results": [r for r in results if r is not None],
+    }
