@@ -62,7 +62,7 @@ def _safe_unprotect_secret(value: str) -> str:
         return value
 
 
-APP_NAME = "CloakBrowser Manager"
+APP_NAME = "DuzkBrowser Manager"
 _ACTIVE_THEME_MANAGER: ui_theme.ThemeManager | None = None
 
 
@@ -415,7 +415,7 @@ class LoginDialog(tk.Toplevel):
 
         shell = ttk.Frame(self, padding=28)
         shell.pack(fill="both", expand=True)
-        ttk.Label(shell, text="CloakBrowser Manager", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(shell, text="DuzkBrowser Manager", style="Title.TLabel").pack(anchor="w")
         ttk.Label(shell, text="Chế độ nội bộ · Dữ liệu không rời máy chủ Windows").pack(
             anchor="w", pady=(4, 22)
         )
@@ -1506,7 +1506,7 @@ class BrowserUpdateDialog(tk.Toplevel):
         binary_path = str(info.get("binary_path", ""))
         ttk.Label(
             current,
-            text=f"Engine hiện tại: Chromium {info.get('version', 'unknown')}",
+            text=f"Engine hiện tại: {info.get('label') or ('Chromium ' + str(info.get('version', 'unknown')))}",
             style="Card.TLabel",
             font=("Segoe UI Semibold", 11),
         ).pack(anchor="w")
@@ -1514,7 +1514,7 @@ class BrowserUpdateDialog(tk.Toplevel):
             current,
             text=(
                 f"Trạng thái: {'Đã cài' if info.get('installed') else 'Thiếu binary'} · "
-                f"Kênh: {info.get('tier', 'free')} · Nền tảng: {info.get('platform', 'unknown')}"
+                f"Chế độ: Độc lập (Không cần Key) · Nền tảng: {info.get('platform', 'unknown')}"
             ),
             style="Card.TLabel",
         ).pack(anchor="w", pady=(4, 0))
@@ -1580,14 +1580,14 @@ class BrowserUpdateDialog(tk.Toplevel):
         ttk.Button(buttons, text="Đóng", command=self.destroy).pack(side="right")
         ttk.Button(
             buttons,
-            text="Cập nhật an toàn",
+            text="Cập nhật từ GitHub (Keyless)",
             style="Accent.TButton",
             command=lambda: self._choose({"action": "update"}),
         ).pack(side="right", padx=(0, 8))
         ttk.Button(
             buttons,
-            text="Nhập License Key",
-            command=self._set_license_key,
+            text="Đổi Engine cài sẵn",
+            command=self._switch_installed_engine,
         ).pack(side="right", padx=(0, 8))
         self.rollback_button = ttk.Button(
             buttons,
@@ -1599,26 +1599,33 @@ class BrowserUpdateDialog(tk.Toplevel):
             self.rollback_button.configure(state="disabled")
         _theme_dialog(self)
 
-    def _set_license_key(self) -> None:
-        key = simpledialog.askstring(
-            "CloakBrowser License Key",
-            "Nhập CloakBrowser Pro hoặc Free Key (từ cloakbrowser.dev/free):",
-            parent=self,
-        )
-        if key is None:
+    def _switch_installed_engine(self) -> None:
+        import duzk_engine
+
+        engines = duzk_engine.list_installed_engines([core.CACHE_ROOT, *duzk_engine.default_cache_roots(core.APP_ROOT)])
+        if not engines:
+            messagebox.showwarning("Chưa có engine", "Không tìm thấy lõi trình duyệt nào trong thư mục cache.", parent=self)
             return
-        cleaned = key.strip()
-        if not cleaned:
+        if len(engines) == 1:
+            eng = engines[0]
+            duzk_engine.save_engine_config({"preferred_kind": eng.kind, "preferred_version": eng.version}, core.DATA_ROOT)
+            messagebox.showinfo(
+                "Engine Độc Lập",
+                f"Đang sử dụng engine duy nhất: {eng.label}\nĐường dẫn: {eng.binary_path}",
+                parent=self,
+            )
             return
-        key_file = Path.home() / ".cloakbrowser" / "license.key"
-        key_file.parent.mkdir(parents=True, exist_ok=True)
-        key_file.write_text(cleaned, encoding="utf-8")
-        os.environ["CLOAKBROWSER_LICENSE_KEY"] = cleaned
+        cfg = duzk_engine.load_engine_config(core.DATA_ROOT)
+        cur_pair = (cfg.get("preferred_kind"), cfg.get("preferred_version"))
+        idx = next((i for i, e in enumerate(engines) if (e.kind, e.version) == cur_pair), 0)
+        nxt = engines[(idx + 1) % len(engines)]
+        duzk_engine.save_engine_config({"preferred_kind": nxt.kind, "preferred_version": nxt.version}, core.DATA_ROOT)
         messagebox.showinfo(
-            "Đã lưu License Key",
-            "Đã lưu key. Hãy bấm 'Cập nhật an toàn' để tải Chromium mới nhất.",
+            "Đã chuyển Engine",
+            f"Đã đặt engine mặc định mới: {nxt.label}\nMở lại hồ sơ để áp dụng.",
             parent=self,
         )
+        self._choose({"action": "switched"})
 
     def _choose(self, result: dict) -> None:
         self.result = result
@@ -4105,8 +4112,15 @@ class BrowserWorker(threading.Thread):
             process.kill()
             process.wait(timeout=5)
 
+    @staticmethod
+    def _normalize_ws_endpoint(ws: str | None, port: int | None) -> str | None:
+        if not ws or not port:
+            return ws
+        parsed = urllib.parse.urlparse(str(ws))
+        return f"ws://127.0.0.1:{int(port)}{parsed.path or ''}"
+
     def _run_standalone(self, profile_id: str, folder: Path) -> None:
-        from cloakbrowser import binary_info
+        import duzk_engine
 
         info = core.resolve_browser_binary()
         binary = Path(info.get("binary_path") or "")
@@ -4117,6 +4131,7 @@ class BrowserWorker(threading.Thread):
         timezone = self.profile.get("timezone") or "Asia/Ho_Chi_Minh"
         urls = [self.profile.get("home_url") or core.DEFAULT_HOME]
         urls.extend(self.profile.get("start_pages", []))
+        adapter = duzk_engine.get_adapter(str(info.get("kind") or duzk_engine.DEFAULT_ENGINE_KIND))
         command = [
             str(binary),
             f"--user-data-dir={folder}",
@@ -4124,14 +4139,15 @@ class BrowserWorker(threading.Thread):
             "--no-default-browser-check",
             "--new-window",
             *core.secure_browser_args(self.profile["fingerprint_seed"], self.profile),
-            f"--fingerprint-timezone={timezone}",
-            f"--fingerprint-locale={locale}",
-            f"--lang={locale}",
+            *adapter.build_locale_timezone_args(locale, timezone),
         ]
         if os.name == "nt":
             command.append("--ignore-gpu-blocklist")
         if self.debug_port:
-            command.append(f"--remote-debugging-port={self.debug_port}")
+            command.extend([
+                f"--remote-debugging-port={self.debug_port}",
+                "--remote-debugging-address=127.0.0.1",
+            ])
         extension_paths = [
             str(Path(path))
             for path in self.profile.get("extensions", [])
@@ -4144,7 +4160,9 @@ class BrowserWorker(threading.Thread):
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         process = subprocess.Popen(command, creationflags=creationflags)
         if self.debug_port:
-            self.ws_endpoint = self._probe_ws_endpoint(self.debug_port)
+            self.ws_endpoint = self._normalize_ws_endpoint(
+                self._probe_ws_endpoint(self.debug_port), self.debug_port
+            )
         self.ready_event.set()
         self.events.put(
             (
@@ -4181,7 +4199,7 @@ class BrowserWorker(threading.Thread):
                 if self.debug_port:
                     try:
                         from playwright.sync_api import sync_playwright
-                        import cloakbrowser
+                        import duzk_engine
 
                         with sync_playwright() as pw:
                             browser = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{self.debug_port}")
@@ -4189,7 +4207,7 @@ class BrowserWorker(threading.Thread):
                                 h_mode = str(self.profile.get("humanize_mode") or "default").strip().lower()
                                 if h_mode in ("default", "careful"):
                                     with suppress(Exception):
-                                        cloakbrowser.humanize_browser(browser, human_preset=h_mode)
+                                        duzk_engine.humanize_browser(browser, human_preset=h_mode)
                                 ctx = browser.contexts[0] if browser.contexts else browser.new_context()
                                 active = ctx.pages[-1] if ctx.pages else ctx.new_page()
                                 result = workflow_core.execute_playwright_workflow(
@@ -4270,7 +4288,7 @@ class BrowserWorker(threading.Thread):
             if not proxy:
                 self._run_standalone(profile_id, core.profile_folder(profile_id))
                 return
-            from cloakbrowser import launch_persistent_context
+            from duzk_engine import launch_persistent_context
 
             folder = core.profile_folder(profile_id)
             core.sync_profile_bookmarks(folder, self.profile.get("bookmarks") or None)
@@ -4284,7 +4302,10 @@ class BrowserWorker(threading.Thread):
             ]
             extra_args = list(core.secure_browser_args(self.profile["fingerprint_seed"], self.profile))
             if self.debug_port:
-                extra_args.append(f"--remote-debugging-port={self.debug_port}")
+                extra_args.extend([
+                    f"--remote-debugging-port={self.debug_port}",
+                    "--remote-debugging-address=127.0.0.1",
+                ])
             h_mode = str(self.profile.get("humanize_mode") or "default").strip().lower()
             use_humanize = h_mode in ("default", "careful")
             mobile_kwargs = fingerprint_pool.get_mobile_context_kwargs(self.profile)
@@ -4292,6 +4313,7 @@ class BrowserWorker(threading.Thread):
                 "headless": False,
                 "proxy": proxy,
                 "geoip": auto_geo,
+                "geoip_strict": False,
                 "stealth_args": False,
                 "chromium_sandbox": True,
                 "locale": locale,
@@ -4306,7 +4328,9 @@ class BrowserWorker(threading.Thread):
             context = launch_persistent_context(folder, **launch_kwargs)
             page = context.pages[0] if context.pages else context.new_page()
             if self.debug_port:
-                self.ws_endpoint = self._probe_ws_endpoint(self.debug_port)
+                self.ws_endpoint = self._normalize_ws_endpoint(
+                    self._probe_ws_endpoint(self.debug_port), self.debug_port
+                )
             self.ready_event.set()
             self.events.put(
                 (
@@ -4568,7 +4592,7 @@ class CloakManager(tk.Tk):
             items=self._build_nav_items(),
             on_select=self._on_nav_select,
             active_key="profiles",
-            title="CloakBrowser",
+            title="DuzkBrowser",
             expanded_width=242,
         )
         self.sidebar.pack(side="left", fill="y")
@@ -4582,7 +4606,7 @@ class CloakManager(tk.Tk):
 
         header_left = ttk.Frame(header, style="Header.TFrame")
         header_left.pack(side="left", fill="x", expand=True)
-        ttk.Label(header_left, text="CloakBrowser Manager", style="HeaderTitle.TLabel").pack(side="left", anchor="w")
+        ttk.Label(header_left, text="DuzkBrowser Manager", style="HeaderTitle.TLabel").pack(side="left", anchor="w")
         if not self.personal_mode:
             role_txt = team.ROLE_LABELS.get(self.current_user["role"], self.current_user["role"])
             self.user_badge = ttk.Label(
@@ -6250,6 +6274,44 @@ class CloakManager(tk.Tk):
         saved = sched.save(payload)
         return {"ok": True, "schedule": saved, "is_due": sched.is_due()}
 
+    def _api_affiliate_clip(self, payload: dict) -> dict:
+        if not isinstance(payload, dict):
+            raise api_server.APIError("Payload must be a JSON object")
+        name = str(payload.get("name") or payload.get("title") or "").strip()
+        base_url = str(
+            payload.get("affiliate_url")
+            or payload.get("short_link")
+            or payload.get("base_url")
+            or payload.get("product_url")
+            or ""
+        ).strip()
+        if not name or not base_url:
+            raise api_server.APIError("Thiếu tên sản phẩm (name/title) hoặc URL affiliate.")
+        aff_store = content_affiliate.AffiliateLinkStore(core.DATA_ROOT / "affiliate_links.json")
+        saved_link = aff_store.upsert(
+            {
+                "name": name,
+                "network": str(payload.get("network") or "Shopee"),
+                "base_url": base_url,
+                "default_utm_campaign": str(payload.get("default_utm_campaign") or payload.get("sub_id") or "").strip(),
+                "commission_note": str(payload.get("commission_note") or payload.get("commission") or payload.get("price") or "").strip(),
+            }
+        )
+        saved_content = None
+        if payload.get("also_save_content", True):
+            cstore = content_affiliate.ContentStore(core.DATA_ROOT / "contents.json")
+            caption = str(payload.get("caption_template") or payload.get("notes") or f"{name}\n{base_url}").strip()
+            saved_content = cstore.upsert(
+                {
+                    "title": name,
+                    "platform": str(payload.get("platform") or "Chung"),
+                    "caption_template": caption,
+                    "hashtags": str(payload.get("hashtags") or "#affiliate #review"),
+                    "notes": f"Clipped via Extension · {base_url}",
+                }
+            )
+        return {"ok": True, "link": saved_link, "content": saved_content}
+
     def _clean_profile_caches_ui(self) -> None:
         if not self._require("profile.edit"):
             return
@@ -6381,6 +6443,7 @@ class CloakManager(tk.Tk):
             on_upsert_campaign=self._api_upsert_campaign,
             on_get_warmup_schedule=self._api_get_warmup_schedule,
             on_update_warmup_schedule=self._api_update_warmup_schedule,
+            on_affiliate_clip=self._api_affiliate_clip,
             auth_token=api_cfg["token"],
         )
         bound_port = srv.start()
@@ -6529,13 +6592,14 @@ class CloakManager(tk.Tk):
             with tempfile.TemporaryDirectory(prefix="cbm-once-", dir=core.DATA_ROOT) as tmp_dir:
                 try:
                     if proxy:
-                        from cloakbrowser import launch_persistent_context
+                        from duzk_engine import launch_persistent_context
 
                         ctx = launch_persistent_context(
                             tmp_dir,
                             headless=False,
                             proxy=proxy,
                             geoip=True,
+                            geoip_strict=False,
                             stealth_args=False,
                             chromium_sandbox=True,
                             viewport=None,
@@ -7177,7 +7241,7 @@ class CloakManager(tk.Tk):
         detail = "\n".join(
             [
                 f"✓ App: {info['app_version']}",
-                f"{'✓' if info['source_exists'] else '✗'} Mã nguồn CloakBrowser",
+                f"{'✓' if info['source_exists'] else '✗'} Engine nội bộ duzk_engine",
                 f"{'✓' if info['runtime_exists'] else '✗'} Python runtime",
                 f"{'✓' if binary.get('installed') else '✗'} Chromium {binary.get('version', 'unknown')}",
                 f"✓ Trống ổ D: {info['disk_free_gb']} GB",
@@ -7368,9 +7432,7 @@ class CloakManager(tk.Tk):
             )
             return
         try:
-            from cloakbrowser import binary_info
-
-            info = core.resolve_browser_binary(binary_info())
+            info = core.resolve_browser_binary()
         except Exception as exc:
             messagebox.showerror("Không đọc được engine", str(exc), parent=self)
             return
@@ -7888,7 +7950,7 @@ def run_safety_smoke_test() -> int:
 
 def run_browser_smoke_test() -> int:
     core.ensure_dirs()
-    from cloakbrowser import launch_persistent_context
+    from duzk_engine import launch_persistent_context
 
     with tempfile.TemporaryDirectory(prefix="browser-smoke-", dir=core.DATA_ROOT) as temp:
         seed = core.new_seed()

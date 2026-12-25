@@ -518,7 +518,8 @@ def prepare_publish_via_cdp(
         ctx = browser.contexts[0]
         page = ctx.new_page()
         page.goto(target_url, wait_until="domcontentloaded", timeout=int(timeout_ms))
-        page.wait_for_timeout(1800)
+        import time as _time
+        _time.sleep(1.8)
 
         health = check_page_health_playwright(page, platform=plat)
         if health.get("status") == "Live":
@@ -528,7 +529,7 @@ def prepare_publish_via_cdp(
                     if f_input.count() > 0:
                         f_input.set_input_files(media_paths if len(media_paths) > 1 else media_paths[0])
                         file_uploaded = True
-                        page.wait_for_timeout(1500)
+                        _time.sleep(1.5)
             if caption:
                 for sel in dest["caption_selectors"]:
                     try:
@@ -867,49 +868,56 @@ def execute_seeding_task_cdp(
         browser = pw.chromium.connect_over_cdp(endpoint)
         ctx = browser.contexts[0] if browser.contexts else browser.new_context()
         page = ctx.new_page()
-        page.goto(target_url, wait_until="domcontentloaded", timeout=int(timeout_ms))
-        page.wait_for_timeout(1800)
+        import time as _time
+        try:
+            page.goto(target_url, wait_until="domcontentloaded", timeout=int(timeout_ms))
+            _time.sleep(1.8)
 
-        health = check_page_health_playwright(page, platform=platform)
-        if health.get("status") != "Live":
-            return {
-                "ok": False,
-                "health": health,
-                "error": f"Account {health['status']}: {health['reason']}",
-            }
+            health = check_page_health_playwright(page, platform=platform)
+            if health.get("status") != "Live":
+                return {
+                    "ok": False,
+                    "health": health,
+                    "error": f"Account {health['status']}: {health['reason']}",
+                }
 
-        if platform.lower().startswith("youtube"):
+            if platform.lower().startswith("youtube"):
+                with suppress(Exception):
+                    placeholder = page.locator("#simplebox-placeholder, #placeholder-area").first
+                    if placeholder.count() > 0 and placeholder.is_visible():
+                        placeholder.click(timeout=3000)
+                        _time.sleep(0.5)
+
+            for sel in selectors:
+                try:
+                    loc = page.locator(sel).first
+                    if loc.count() > 0 and loc.is_visible():
+                        loc.click(timeout=3000)
+                        if rendered_text:
+                            page.keyboard.insert_text(rendered_text)
+                        comment_filled = True
+                        if auto_submit:
+                            clicked_submit = False
+                            if platform.lower().startswith("youtube"):
+                                with suppress(Exception):
+                                    btn = page.locator("#submit-button button, #submit-button").first
+                                    if btn.count() > 0 and btn.is_visible():
+                                        btn.click(timeout=3000)
+                                        clicked_submit = True
+                            if not clicked_submit:
+                                page.keyboard.press("Enter")
+                            _time.sleep(1.5)
+                            submitted = True
+                        break
+                except Exception:
+                    continue
+
+            final_url = str(page.url or target_url)
+        finally:
+            if not auto_submit:
+                pass
             with suppress(Exception):
-                placeholder = page.locator("#simplebox-placeholder, #placeholder-area").first
-                if placeholder.count() > 0 and placeholder.is_visible():
-                    placeholder.click(timeout=3000)
-                    page.wait_for_timeout(500)
-
-        for sel in selectors:
-            try:
-                loc = page.locator(sel).first
-                if loc.count() > 0 and loc.is_visible():
-                    loc.click(timeout=3000)
-                    if rendered_text:
-                        page.keyboard.insert_text(rendered_text)
-                    comment_filled = True
-                    if auto_submit:
-                        clicked_submit = False
-                        if platform.lower().startswith("youtube"):
-                            with suppress(Exception):
-                                btn = page.locator("#submit-button button, #submit-button").first
-                                if btn.count() > 0 and btn.is_visible():
-                                    btn.click(timeout=3000)
-                                    clicked_submit = True
-                        if not clicked_submit:
-                            page.keyboard.press("Enter")
-                        page.wait_for_timeout(1500)
-                        submitted = True
-                    break
-            except Exception:
-                continue
-
-        final_url = str(page.url or target_url)
+                page.close()
 
     return {
         "ok": True,

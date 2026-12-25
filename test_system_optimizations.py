@@ -109,18 +109,24 @@ class TestStandaloneProxySafetyAndLedgerPerformance(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.object(core, "PROFILE_ROOT", Path(tmp)),
-            patch.object(core, "resolve_browser_binary", return_value={"binary_path": __file__}),
+            patch.object(core, "resolve_browser_binary", return_value={"installed": True, "kind": "chromium_legacy", "binary_path": __file__}),
             patch.object(core, "sync_profile_bookmarks"),
+            patch("duzk_engine.maybe_resolve_geoip", return_value=("Asia/Ho_Chi_Minh", "vi-VN", "12.34.56.78")),
             patch.object(mcp.StandaloneBrowserManager, "_probe_ws_endpoint", return_value="ws://127.0.0.1:9999/dev"),
             patch.object(mcp.subprocess, "Popen", side_effect=fake_popen),
         ):
-            res = mgr.start(
-                {"id": "00000000-0000-0000-0000-000000000002", "proxy_id": "px1", "fingerprint_seed": 54321},
-                proxy_item={"id": "px1", "proxy_server": "http://12.34.56.78:8080"},
-                debug_port=9999,
-            )
-            self.assertTrue(res["proxy_used"])
-            self.assertIn("--proxy-server=http://12.34.56.78:8080", captured_cmd)
+            pid = "00000000-0000-0000-0000-000000000002"
+            try:
+                res = mgr.start(
+                    {"id": pid, "proxy_id": "px1", "fingerprint_seed": 54321},
+                    proxy_item={"id": "px1", "proxy_server": "http://12.34.56.78:8080"},
+                    debug_port=9999,
+                )
+                self.assertTrue(res["proxy_used"])
+                self.assertIn("--proxy-server=http://12.34.56.78:8080", captured_cmd)
+                self.assertIn("--fingerprint-webrtc-ip=12.34.56.78", captured_cmd)
+            finally:
+                mgr.stop(pid)
 
     def test_campaign_ledger_plan_tasks_reads_file_once(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

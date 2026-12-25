@@ -1,7 +1,6 @@
 (function () {
   "use strict";
 
-  var HOOK_SOURCE = "AFFILIATE_CLIPPER_PAGE_HOOK";
   var state = {
     offerMap: {},
     shortlinksByItem: {},
@@ -88,76 +87,11 @@
     return out;
   }
 
-  function updateStatusBanner(html, isHtml) {
+  function updateStatusBanner(text) {
     var el = document.getElementById("ac-status-line");
     if (!el) return;
-    if (isHtml) {
-      el.innerHTML = html;
-    } else {
-      el.textContent = html;
-    }
+    el.textContent = String(text || "");
   }
-
-  window.addEventListener("message", function (event) {
-    if (event.source !== window || !event.data || event.data.source !== HOOK_SOURCE) return;
-    var kind = event.data.kind;
-    var payload = event.data.payload;
-
-    if (kind === "AFFILIATE_OFFERS" && Array.isArray(payload)) {
-      payload.forEach(function (it) {
-        if (!it || !it.external_id) return;
-        state.offerMap[it.external_id] = mergeProductItem(state.offerMap[it.external_id], it);
-      });
-    } else if (kind === "SHORTLINKS" && Array.isArray(payload)) {
-      payload.forEach(function (sl) {
-        if (!sl || !sl.short_link) return;
-        state.lastShortlink = sl;
-        if (sl.item_id) {
-          state.shortlinksByItem[sl.item_id] = sl.short_link;
-          if (state.offerMap[sl.item_id]) {
-            state.offerMap[sl.item_id].short_link = sl.short_link;
-            state.offerMap[sl.item_id].affiliate_base_url = sl.short_link;
-          }
-        }
-        chrome.runtime.sendMessage({
-          type: "EXT_SHORTLINK_CAPTURED",
-          shortlink: sl
-        }).catch(function () {});
-        updateStatusBanner("Đã bắt shortlink: " + sl.short_link);
-      });
-    } else if (kind === "PDP_DETAIL" && payload && payload.external_id) {
-      state.pdpByItem[payload.external_id] = mergeProductItem(state.pdpByItem[payload.external_id], payload);
-      refreshShopeePdpBadge();
-    } else if (kind === "PDP_REVIEWS" && payload) {
-      var rid = payload.external_id || extractIdsFromUrl(location.href).itemId || "current";
-      state.reviewByItem[rid] = mergeProductItem(state.reviewByItem[rid], payload);
-      refreshShopeePdpBadge();
-    }
-  });
-
-  // Listen when user clicks "Lấy link" / "Sao chép" inside Shopee modals
-  document.addEventListener("click", function (ev) {
-    var btn = ev.target && ev.target.closest ? ev.target.closest("button, a") : null;
-    if (!btn) return;
-    var label = (btn.innerText || "").toLowerCase();
-    if (label.indexOf("sao chép") !== -1 || label.indexOf("lấy link") !== -1 || label.indexOf("copy") !== -1) {
-      setTimeout(function () {
-        if (navigator.clipboard && navigator.clipboard.readText) {
-          navigator.clipboard.readText().then(function (clip) {
-            var m = String(clip || "").match(/https?:\/\/s\.shopee\.vn\/[A-Za-z0-9_-]+/i);
-            if (m) {
-              state.lastShortlink = { short_link: m[0], item_id: "" };
-              chrome.runtime.sendMessage({
-                type: "EXT_SHORTLINK_CAPTURED",
-                shortlink: state.lastShortlink
-              }).catch(function () {});
-              updateStatusBanner("Clipboard shortlink: " + m[0]);
-            }
-          }).catch(function () {});
-        }
-      }, 350);
-    }
-  }, true);
 
   function findOfferCardContainer(btn) {
     var node = btn;
@@ -472,14 +406,10 @@
       triggerBtn.disabled = true;
       triggerBtn.textContent = "⏳ Đang xử lý...";
     }
-    var tgCheck = document.getElementById("ac-push-telegram");
-    var alsoPushTelegram = tgCheck ? !!tgCheck.checked : true;
-    updateStatusBanner("Đang lấy shortlink, ảnh/video & đẩy " + items.length + " SP sang Hub...");
+    updateStatusBanner("Đang lưu " + items.length + " sản phẩm vào DuzkBrowser...");
     chrome.runtime.sendMessage({
       type: "EXT_INGEST_ITEMS",
       mode: "create_job",
-      deepEnrich: true,
-      also_push_telegram: alsoPushTelegram,
       items: items
     }, function (resp) {
       if (triggerBtn) {
@@ -488,30 +418,15 @@
       }
       if (chrome.runtime.lastError || !resp || !resp.ok) {
         if (triggerBtn) triggerBtn.textContent = "⚠️ Thử lại";
-        var errMsg = (resp && resp.error) || (chrome.runtime.lastError && chrome.runtime.lastError.message) || "Không kết nối được Hub http://127.0.0.1:8000 (hãy chạy start_affiliate_hub.bat).";
-        if (String(errMsg).indexOf("Chưa cấu hình Local Token") !== -1) {
-          errMsg = "Service Worker extension đang lưu cache bản cũ! Mở chrome://extensions bấm ↻ Reload lại 'Shopee Affiliate Clipper' rồi bấm F5 trang này.";
-        }
+        var errMsg = (resp && resp.error) || (chrome.runtime.lastError && chrome.runtime.lastError.message) || "Không kết nối được DuzkBrowser API (127.0.0.1:19995).";
         updateStatusBanner("❌ " + errMsg);
         return;
       }
-      var base = (resp.hub_url || "http://127.0.0.1:8000").replace(/\/+$/, "");
       if (triggerBtn) {
         triggerBtn.classList.add("ac-btn-sent");
-        triggerBtn.textContent = "✓ Đã vào SX";
+        triggerBtn.textContent = "✓ Đã lưu";
       }
-      if (resp.created_jobs && resp.created_jobs.length) {
-        var first = resp.created_jobs[0];
-        var tgNote = resp.telegram_pushed_count ? (" · ✈️ " + resp.telegram_pushed_count + " Deal Tele") : "";
-        var dupNote = first.reused_existing ? " (dùng lại Job đang chạy)" : "";
-        updateStatusBanner(
-          '✔ Xong! ' + resp.created_jobs.length + ' Job' + dupNote + ' (' + first.local_images_count + ' ảnh, ' + first.local_videos_count + ' video' + tgNote + '). ' +
-          '<a href="' + base + '/autonomous#factory" target="_blank" style="color:#38bdf8;font-weight:700;">Xem Xưởng Live ↗</a>',
-          true
-        );
-      } else {
-        updateStatusBanner('✔ Đã đẩy ' + (resp.saved_count || items.length) + ' SP! <a href="' + base + '/autonomous" target="_blank" style="color:#38bdf8;font-weight:700;">Mở Hub ↗</a>', true);
-      }
+      updateStatusBanner("✔ Đã lưu " + (resp.saved_count || items.length) + " sản phẩm vào Kho Affiliate DuzkBrowser!");
     });
   }
 
@@ -645,67 +560,99 @@
     badge.textContent = cur.image_urls.length + " ảnh · " + cur.video_urls.length + " video";
   }
 
+  function _el(tag, attrs, text) {
+    var node = document.createElement(tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function (k) {
+        if (k === "className") node.className = attrs[k];
+        else if (k === "style") node.setAttribute("style", attrs[k]);
+        else node.setAttribute(k, attrs[k]);
+      });
+    }
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
   function mountFloatingBar() {
     if (document.getElementById("ac-floating-bar")) return;
-    var bar = document.createElement("div");
-    bar.id = "ac-floating-bar";
+    var bar = _el("div", { id: "ac-floating-bar" });
 
     if (state.isShopeePdp) {
-      bar.innerHTML = [
-        '<div class="ac-bar-header">',
-        '  <span>⚡ Sản Xuất Video Affiliate</span>',
-        '  <span id="ac-pdp-counts" style="color:#34d399;font-size:11px;">0 ảnh · 0 video</span>',
-        '</div>',
-        '<div class="ac-filter-row">',
-        '  <button id="ac-pdp-send-btn" type="button" class="ac-btn" style="width:100%;justify-content:center;padding:8px;background:#059669;border-color:#10b981;">🚀 Sản Xuất Video Ngay</button>',
-        '</div>',
-        '<div id="ac-status-line" class="ac-bar-status">1 bấm: tự lấy gallery ảnh, video shop/review &amp; tạo Job.</div>'
-      ].join("");
+      var hdr = _el("div", { className: "ac-bar-header" });
+      hdr.appendChild(_el("span", null, "⚡ DuzkBrowser Affiliate Clipper"));
+      hdr.appendChild(_el("span", { id: "ac-pdp-counts", style: "color:#34d399;font-size:11px;" }, "0 ảnh · 0 video"));
+      var btnRow = _el("div", { className: "ac-filter-row" });
+      var sendBtn = _el("button", {
+        id: "ac-pdp-send-btn",
+        type: "button",
+        className: "ac-btn",
+        style: "width:100%;justify-content:center;padding:8px;background:#059669;border-color:#10b981;"
+      }, "💾 Lưu SP vào DuzkBrowser");
+      btnRow.appendChild(sendBtn);
+      var statusLine = _el("div", { id: "ac-status-line", className: "ac-bar-status" }, "Bấm để trích xuất & lưu link sản phẩm vào Kho Affiliate.");
+      bar.appendChild(hdr);
+      bar.appendChild(btnRow);
+      bar.appendChild(statusLine);
       document.body.appendChild(bar);
       refreshShopeePdpBadge();
 
-      document.getElementById("ac-pdp-send-btn").addEventListener("click", function () {
+      sendBtn.addEventListener("click", function () {
         var cur = extractCurrentShopeePdp();
         sendItemsOneClick([cur], this);
       });
       return;
     }
 
-    // affiliate.shopee.vn: clean 1-click bar synced with Shopee's native checkboxes!
-    bar.innerHTML = [
-      '<div class="ac-bar-header">',
-      '  <span>⚡ Sản Xuất Video Từ Shopee</span>',
-      '  <span id="ac-selected-count" style="color:#34d399;font-size:11px;">0 đã tích</span>',
-      '</div>',
-      '<div class="ac-filter-row">',
-      '  <label>HH≥<input id="ac-min-comm" type="number" min="0" max="100" value="0">%</label>',
-      '  <label>Bán≥<input id="ac-min-sales" type="number" min="0" value="0"></label>',
-      '  <label><input id="ac-only-xtra" type="checkbox"> Xtra/Mall</label>',
-      '</div>',
-      '<div class="ac-filter-row">',
-      '  <label style="font-size:11px;color:#38bdf8;"><input id="ac-push-telegram" type="checkbox" checked> ✈️ Bắn Deal Telegram song song</label>',
-      '</div>',
-      '<div class="ac-filter-row">',
-      '  <button id="ac-send-batch" type="button" class="ac-btn" style="width:100%;justify-content:center;padding:8px;font-size:12px;background:#059669;border-color:#10b981;">🚀 Sản Xuất Ngay (0 SP đã tích)</button>',
-      '</div>',
-      '<div id="ac-status-line" class="ac-bar-status">Tích checkbox trên SP rồi bấm nút xanh để tự đẩy sản xuất luôn.</div>'
-    ].join("");
+    var hdr2 = _el("div", { className: "ac-bar-header" });
+    hdr2.appendChild(_el("span", null, "⚡ Lưu Sản Phẩm Sang DuzkBrowser"));
+    hdr2.appendChild(_el("span", { id: "ac-selected-count", style: "color:#34d399;font-size:11px;" }, "0 đã tích"));
+
+    var fRow = _el("div", { className: "ac-filter-row" });
+    var l1 = _el("label", null, "HH≥");
+    var minCommInp = _el("input", { id: "ac-min-comm", type: "number", min: "0", max: "100", value: "0" });
+    l1.appendChild(minCommInp);
+    l1.appendChild(document.createTextNode("%"));
+    var l2 = _el("label", null, "Bán≥");
+    var minSalesInp = _el("input", { id: "ac-min-sales", type: "number", min: "0", value: "0" });
+    l2.appendChild(minSalesInp);
+    var l3 = _el("label");
+    var onlyXtraInp = _el("input", { id: "ac-only-xtra", type: "checkbox" });
+    l3.appendChild(onlyXtraInp);
+    l3.appendChild(document.createTextNode(" Xtra/Mall"));
+    fRow.appendChild(l1);
+    fRow.appendChild(l2);
+    fRow.appendChild(l3);
+
+    var sendRow = _el("div", { className: "ac-filter-row" });
+    var batchBtn = _el("button", {
+      id: "ac-send-batch",
+      type: "button",
+      className: "ac-btn",
+      style: "width:100%;justify-content:center;padding:8px;font-size:12px;background:#059669;border-color:#10b981;"
+    }, "💾 Lưu SP đã tích (0 SP)");
+    sendRow.appendChild(batchBtn);
+    var status2 = _el("div", { id: "ac-status-line", className: "ac-bar-status" }, "Tích chọn sản phẩm rồi bấm Lưu sang DuzkBrowser.");
+
+    bar.appendChild(hdr2);
+    bar.appendChild(fRow);
+    bar.appendChild(sendRow);
+    bar.appendChild(status2);
     document.body.appendChild(bar);
 
     function rerunFilter() {
-      state.filter.minCommPct = Number(document.getElementById("ac-min-comm").value || 0);
-      state.filter.minSales = Number(document.getElementById("ac-min-sales").value || 0);
-      state.filter.onlyXtraOrMall = !!document.getElementById("ac-only-xtra").checked;
+      state.filter.minCommPct = Number(minCommInp.value || 0);
+      state.filter.minSales = Number(minSalesInp.value || 0);
+      state.filter.onlyXtraOrMall = !!onlyXtraInp.checked;
       document.querySelectorAll("[data-ac-item-id]").forEach(function (card) {
         applyCardFilter(card, extractOfferCardData(card));
       });
     }
 
-    document.getElementById("ac-min-comm").addEventListener("input", rerunFilter);
-    document.getElementById("ac-min-sales").addEventListener("input", rerunFilter);
-    document.getElementById("ac-only-xtra").addEventListener("change", rerunFilter);
+    minCommInp.addEventListener("input", rerunFilter);
+    minSalesInp.addEventListener("input", rerunFilter);
+    onlyXtraInp.addEventListener("change", rerunFilter);
 
-    document.getElementById("ac-send-batch").addEventListener("click", function () {
+    batchBtn.addEventListener("click", function () {
       var selected = collectActiveSelection();
       syncBasketToStorage(selected);
       sendItemsOneClick(selected, this);

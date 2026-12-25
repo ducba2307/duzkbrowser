@@ -2,13 +2,13 @@
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
-  <title>Shopee Affiliate Clipper</title>
+  <title>DuzkBrowser Affiliate Clipper</title>
   <style>
     * { box-sizing: border-box; }
     body {
       margin: 0;
       width: 410px;
-      min-height: 460px;
+      min-height: 430px;
       background: #0f172a;
       color: #f8fafc;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -92,31 +92,29 @@
       color: #cbd5e1;
       display: none;
     }
-    .status-box a { color: #38bdf8; text-decoration: none; font-weight: 700; }
   </style>
 </head>
 <body>
   <div class="header">
-    <div class="brand">⚡ Shopee Affiliate Clipper</div>
+    <div class="brand">⚡ DuzkBrowser Affiliate Clipper</div>
     <div style="display:flex;gap:6px;align-items:center;">
       <span id="conn-pill" class="pill">Chưa kết nối</span>
       <button id="toggle-settings" class="btn btn-ghost" style="padding:4px 7px;">⚙️</button>
     </div>
   </div>
 
-  <!-- Settings Panel -->
   <div id="settings-panel" class="card" style="display:none;">
     <div style="margin-bottom:6px;">
-      <label>Hub URL (Backend D:\AFFILIATE)</label>
-      <input id="hub-url" type="text" placeholder="http://127.0.0.1:8000" />
+      <label>DuzkBrowser Local API URL</label>
+      <input id="hub-url" type="text" placeholder="http://127.0.0.1:19995" />
     </div>
     <div style="margin-bottom:6px;">
-      <label>Local Extension Token (Copy từ Hub Tab 1)</label>
-      <input id="ext-token" type="password" placeholder="Dán X-Extension-Token..." />
+      <label>Bearer Token (Copy từ DuzkBrowser &gt; Local API)</label>
+      <input id="ext-token" type="password" placeholder="Dán Bearer Token..." />
     </div>
     <div class="row">
       <div>
-        <label>SubID mặc định (tuỳ chọn)</label>
+        <label>UTM / SubID mặc định</label>
         <input id="sub-id" type="text" placeholder="VD: tiktok_reel_01" />
       </div>
       <div style="flex:0 0 auto; align-self:flex-end;">
@@ -125,32 +123,20 @@
     </div>
   </div>
 
-  <!-- Quick Scan Strip -->
   <div class="card">
-    <div class="row" style="margin-bottom:6px;">
+    <div class="row">
       <button id="scan-page-btn" class="btn">🔍 Quét SP Trang Hiện Tại</button>
       <button id="clear-basket-btn" class="btn btn-ghost" style="flex:0 0 auto;">Xoá giỏ</button>
     </div>
-    <label style="display:flex;align-items:center;gap:6px;margin:0;color:#cbd5e1;cursor:pointer;">
-      <input id="deep-enrich" type="checkbox" checked />
-      <span>Bóc sâu gallery ảnh + video shop/review (shopee.vn)</span>
-    </label>
   </div>
 
-  <!-- Basket Items -->
   <div class="card">
     <div class="row" style="margin-bottom:6px;">
       <strong style="font-size:12px;">📦 Giỏ sản phẩm (<span id="item-count">0</span>)</strong>
-      <span style="text-align:right;font-size:10px;color:#34d399;" id="last-shortlink-badge"></span>
     </div>
-    <div id="items-list" class="items-list">
-      <div style="color:#64748b;text-align:center;padding:18px 8px;">
-        Mở trang <b>affiliate.shopee.vn</b> hoặc <b>shopee.vn</b> rồi bấm "Quét SP" hoặc "+ Giỏ".
-      </div>
-    </div>
+    <div id="items-list" class="items-list"></div>
   </div>
 
-  <!-- Target Niche / Template / Send Mode -->
   <div class="card">
     <div class="row" style="margin-bottom:6px;">
       <div>
@@ -158,27 +144,19 @@
         <select id="niche-select"></select>
       </div>
       <div>
-        <label>AI Video Template (19 mẫu)</label>
-        <select id="template-select"></select>
+        <label>Chế độ lưu vào DuzkBrowser</label>
+        <select id="mode-select">
+          <option value="create_job">Lưu Link Affiliate + Mẫu Content</option>
+          <option value="save_only">Chỉ lưu Link Affiliate</option>
+        </select>
       </div>
     </div>
-    <div style="margin-bottom:8px;">
-      <label>Chế độ đẩy về Hub</label>
-      <select id="mode-select">
-        <option value="create_job">Chế độ 2: Lưu SP + Tạo luôn UGC Job &amp; Tải Media</option>
-        <option value="save_only">Chế độ 1: Chỉ lưu SP vào Kho (1. Tìm Sản Phẩm)</option>
-      </select>
-    </div>
     <button id="send-hub-btn" class="btn btn-green" style="width:100%;padding:9px;font-size:12px;">
-      🚀 Đẩy Sản Phẩm sang Hub AI
-    </button>
-    <button id="send-deals-tele-btn" class="btn" style="width:100%;padding:9px;font-size:12px;margin-top:6px;background:#0284c7;">
-      🛍️ Đẩy sang Deal Hub Tele
+      🚀 Lưu vào Kho Affiliate DuzkBrowser
     </button>
   </div>
 
   <div id="status-box" class="status-box"></div>
-
   <script src="niche_matcher.js"></script>
   <script src="popup.js"></script>
 </body>

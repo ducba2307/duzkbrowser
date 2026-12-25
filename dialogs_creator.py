@@ -1665,7 +1665,7 @@ class WarmupQueueDialog(tk.Toplevel):
                 return {"ok": False, "skipped": True, "error": str(exc)}
 
             try:
-                from cloakbrowser import launch_persistent_context
+                from duzk_engine import launch_persistent_context
 
                 core.sync_profile_bookmarks(folder, profile.get("bookmarks") or None)
                 proxy_item = core.resolve_profile_proxy(profile, self.proxy_store)

@@ -179,6 +179,9 @@ class StandaloneBrowserManager:
         folder.mkdir(parents=True, exist_ok=True)
         core.sync_profile_bookmarks(folder, profile.get("bookmarks") or None)
 
+        profile_lock = core.ProfileLock(folder)
+        profile_lock.acquire()
+
         port = int(debug_port) if debug_port else api_server.find_free_port()
         locale = profile.get("locale") or "vi-VN"
         timezone = profile.get("timezone") or "Asia/Ho_Chi_Minh"
@@ -190,7 +193,7 @@ class StandaloneBrowserManager:
             if Path(path).is_dir()
         ]
 
-        # Authenticated proxy requires Playwright/CloakBrowser context to inject creds safely
+        # Authenticated proxy requires Playwright/duzk_engine context to inject creds safely
         proxy_parsed = urllib.parse.urlparse(proxy) if proxy else None
         if proxy and proxy_parsed is not None and (proxy_parsed.username or proxy_parsed.password):
             ready = threading.Event()
@@ -200,24 +203,37 @@ class StandaloneBrowserManager:
             def _pw_worker() -> None:
                 ctx = None
                 try:
-                    from cloakbrowser import launch_persistent_context
+                    import duzk_engine
+                    import fingerprint_pool
 
                     extra_args = list(core.secure_browser_args(int(profile["fingerprint_seed"]), profile))
-                    extra_args.append(f"--remote-debugging-port={port}")
+                    extra_args.extend(
+                        [
+                            f"--remote-debugging-port={port}",
+                            "--remote-debugging-address=127.0.0.1",
+                        ]
+                    )
                     auto_geo = bool(profile.get("auto_geo", True))
-                    ctx = launch_persistent_context(
+                    h_mode = str(profile.get("humanize_mode") or "default").strip().lower()
+                    use_humanize = h_mode in ("default", "careful")
+                    mobile_kwargs = fingerprint_pool.get_mobile_context_kwargs(profile)
+                    ctx = duzk_engine.launch_persistent_context(
                         folder,
                         headless=bool(headless),
                         proxy=proxy,
                         geoip=auto_geo,
+                        geoip_strict=False,
                         stealth_args=False,
                         chromium_sandbox=True,
                         locale=None if auto_geo else locale,
                         timezone=None if auto_geo else timezone,
+                        humanize=use_humanize,
+                        human_preset=h_mode if use_humanize else "default",
                         extension_paths=extension_paths or None,
                         args=extra_args,
+                        **mobile_kwargs,
                     )
-                    state["ws"] = self._probe_ws_endpoint(port, timeout=15.0)
+                    state["ws"] = self._normalize_ws(self._probe_ws_endpoint(port, timeout=15.0), port)
                     ready.set()
                     page = ctx.pages[0] if ctx.pages else ctx.new_page()
                     for idx, u in enumerate(urls):
@@ -237,17 +253,22 @@ class StandaloneBrowserManager:
                     if ctx is not None:
                         with suppress(Exception):
                             ctx.close()
+                    with suppress(Exception):
+                        profile_lock.release()
 
             worker_thread = threading.Thread(target=_pw_worker, name=f"mcp-browser-{pid[:8]}", daemon=True)
             worker_thread.start()
             ready.wait(timeout=25.0)
             if state.get("error"):
+                with suppress(Exception):
+                    profile_lock.release()
                 raise RuntimeError(f"Không thể khởi chạy hồ sơ qua proxy: {state['error']}")
             with self._lock:
                 self._procs[pid] = {
                     "proc": None,
                     "thread": worker_thread,
                     "stop_event": stop_evt,
+                    "lock": profile_lock,
                     "port": port,
                     "ws": state.get("ws"),
                     "proxy_used": True,
@@ -261,84 +282,118 @@ class StandaloneBrowserManager:
                 "proxy_used": True,
             }
 
-        info = core.resolve_browser_binary()
-        binary = Path(info.get("binary_path") or "")
-        if not binary.is_file():
-            raise RuntimeError("Không tìm thấy lõi Chromium CloakBrowser để mở hồ sơ.")
+        try:
+            import duzk_engine
 
-        command = [
-            str(binary),
-            f"--user-data-dir={folder}",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--new-window",
-            *core.secure_browser_args(int(profile["fingerprint_seed"]), profile),
-            f"--fingerprint-timezone={timezone}",
-            f"--fingerprint-locale={locale}",
-            f"--lang={locale}",
-            f"--remote-debugging-port={port}",
-        ]
-        if proxy:
-            command.append(f"--proxy-server={proxy}")
-        if headless:
-            command.append("--headless=new")
-        if os.name == "nt":
-            command.append("--ignore-gpu-blocklist")
+            info = core.resolve_browser_binary()
+            binary = Path(info.get("binary_path") or "")
+            if not binary.is_file():
+                raise RuntimeError("Không tìm thấy lõi Chromium DuzkBrowser để mở hồ sơ.")
 
-        if extension_paths:
-            joined = ",".join(extension_paths)
-            command.extend([f"--disable-extensions-except={joined}", f"--load-extension={joined}"])
-        command.extend(urls)
+            extra_args = list(core.secure_browser_args(int(profile["fingerprint_seed"]), profile))
+            if proxy and bool(profile.get("auto_geo", True)):
+                geo_tz, geo_locale, exit_ip = duzk_engine.maybe_resolve_geoip(
+                    True, proxy, None, None, extra_args, strict=False, timeout=5.0
+                )
+                if geo_tz:
+                    timezone = geo_tz
+                if geo_locale:
+                    locale = geo_locale
+                if exit_ip and not any(a.startswith("--fingerprint-webrtc-ip") for a in extra_args):
+                    extra_args.append(f"--fingerprint-webrtc-ip={exit_ip}")
 
-        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-        proc = subprocess.Popen(
-            command,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=creationflags,
-        )
-        ws = self._probe_ws_endpoint(port, timeout=15.0)
-        if not ws and proc.poll() is not None:
-            raise RuntimeError(f"Chromium thoát sớm với mã {proc.returncode}")
-        with self._lock:
-            self._procs[pid] = {
-                "proc": proc,
-                "thread": None,
-                "stop_event": None,
-                "port": port,
-                "ws": ws,
+            adapter = duzk_engine.get_adapter(str(info.get("kind") or duzk_engine.DEFAULT_ENGINE_KIND))
+            command = [
+                str(binary),
+                f"--user-data-dir={folder}",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--new-window",
+                *extra_args,
+                *adapter.build_locale_timezone_args(locale, timezone),
+                f"--remote-debugging-port={port}",
+                "--remote-debugging-address=127.0.0.1",
+            ]
+            if proxy:
+                command.append(f"--proxy-server={proxy}")
+            if headless:
+                command.append("--headless=new")
+            if os.name == "nt":
+                command.append("--ignore-gpu-blocklist")
+
+            if extension_paths:
+                joined = ",".join(extension_paths)
+                command.extend([f"--disable-extensions-except={joined}", f"--load-extension={joined}"])
+            command.extend(urls)
+
+            creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+            proc = subprocess.Popen(
+                command,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
+            ws = self._normalize_ws(self._probe_ws_endpoint(port, timeout=15.0), port)
+            if not ws and proc.poll() is not None:
+                raise RuntimeError(f"Chromium thoát sớm với mã {proc.returncode}")
+            with self._lock:
+                self._procs[pid] = {
+                    "proc": proc,
+                    "thread": None,
+                    "stop_event": None,
+                    "lock": profile_lock,
+                    "port": port,
+                    "ws": ws,
+                    "proxy_used": bool(proxy),
+                }
+            return {
+                "ok": True,
+                "profile_id": pid,
+                "debug_port": port,
+                "debug_address": f"127.0.0.1:{port}",
+                "ws_endpoint": ws,
                 "proxy_used": bool(proxy),
             }
-        return {
-            "ok": True,
-            "profile_id": pid,
-            "debug_port": port,
-            "debug_address": f"127.0.0.1:{port}",
-            "ws_endpoint": ws,
-            "proxy_used": bool(proxy),
-        }
+        except Exception:
+            with suppress(Exception):
+                profile_lock.release()
+            raise
+
+    @staticmethod
+    def _normalize_ws(ws: str | None, port: int) -> str | None:
+        if not ws:
+            return ws
+        parsed = urllib.parse.urlparse(ws)
+        path = parsed.path or ""
+        return f"ws://127.0.0.1:{int(port)}{path}"
 
     def stop(self, profile_id: str, timeout: float = 6.0) -> bool:
         with self._lock:
             entry = self._procs.pop(profile_id, None)
         if not entry:
             return False
-        stop_evt = entry.get("stop_event")
-        thread = entry.get("thread")
-        if stop_evt is not None:
-            stop_evt.set()
-            if thread is not None and thread.is_alive():
-                thread.join(timeout=timeout)
+        lock_obj = entry.get("lock")
+        try:
+            stop_evt = entry.get("stop_event")
+            thread = entry.get("thread")
+            if stop_evt is not None:
+                stop_evt.set()
+                if thread is not None and thread.is_alive():
+                    thread.join(timeout=timeout)
+                return True
+            proc = entry.get("proc")
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
             return True
-        proc = entry.get("proc")
-        if proc is not None and proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=2.0)
-        return True
+        finally:
+            if lock_obj is not None:
+                with suppress(Exception):
+                    lock_obj.release()
 
 
 class CdpPageController:
@@ -2311,7 +2366,7 @@ class McpStdioServer:
             }
         if uri == "cloak://agent-guide":
             guide = (
-                "# CloakBrowser Manager — AI Agent Guide\n\n"
+                "# DuzkBrowser Manager — AI Agent Guide\n\n"
                 "1. Call `find_profiles` (filter by account email, @handle, Facebook UID, platform, or group) to locate the target profile.\n"
                 "2. Call `start_profile` to open the browser with its isolated fingerprint & proxy and obtain `debug_port` / `ws_endpoint`.\n"
                 "3. Use `browser_snapshot` instead of raw HTML to save context tokens and get ready-to-click selectors.\n"
@@ -2343,7 +2398,7 @@ class McpStdioServer:
                         "prompts": {"listChanged": False},
                     },
                     "serverInfo": {
-                        "name": "cloakbrowser-manager",
+                        "name": "duzkbrowser-manager",
                         "version": core.APP_VERSION,
                     },
                 }
@@ -2366,14 +2421,14 @@ class McpStdioServer:
                     "resources": [
                         {
                             "uri": "cloak://profiles",
-                            "name": "CloakBrowser Profiles & Detected Accounts",
+                            "name": "DuzkBrowser Profiles & Detected Accounts",
                             "description": "Live profile roster with detected logged-in accounts and CDP endpoints.",
                             "mimeType": "application/json",
                         },
                         {
                             "uri": "cloak://agent-guide",
                             "name": "AI Agent Quickstart Guide",
-                            "description": "Best practices for controlling CloakBrowser profiles via MCP.",
+                            "description": "Best practices for controlling DuzkBrowser profiles via MCP.",
                             "mimeType": "text/markdown",
                         },
                     ]

@@ -1,13 +1,11 @@
 {
   "manifest_version": 3,
-  "name": "Shopee Affiliate Clipper — Hub AI",
-  "version": "2.0.0",
-  "description": "Bóc thông số sản phẩm, shortlink s.shopee.vn, bộ ảnh & video review từ Shopee đẩy về Hub AI (127.0.0.1:8000).",
+  "name": "DuzkBrowser Affiliate Clipper",
+  "version": "2.1.0",
+  "description": "Lưu link sản phẩm & nội dung affiliate từ Shopee/Lazada/TikTok Shop vào DuzkBrowser Local API (127.0.0.1:19995) bằng Bearer Token.",
   "permissions": [
     "activeTab",
-    "tabs",
-    "storage",
-    "clipboardRead"
+    "storage"
   ],
   "host_permissions": [
     "https://affiliate.shopee.vn/*",
@@ -17,8 +15,8 @@
     "https://affiliate.lazada.vn/*",
     "https://shop.tiktok.com/*",
     "https://affiliate.tiktok.com/*",
-    "http://127.0.0.1:8000/*",
-    "http://localhost:8000/*"
+    "http://127.0.0.1:19995/*",
+    "http://localhost:19995/*"
   ],
   "icons": {
     "16": "icons/icon16.png",
@@ -27,7 +25,7 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Shopee Affiliate Clipper — Hub AI",
+    "default_title": "DuzkBrowser Affiliate Clipper",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png"
@@ -37,17 +35,6 @@
     "service_worker": "background.js"
   },
   "content_scripts": [
-    {
-      "matches": [
-        "https://affiliate.shopee.vn/*",
-        "https://shopee.vn/*"
-      ],
-      "js": [
-        "page_hook.js"
-      ],
-      "run_at": "document_start",
-      "world": "MAIN"
-    },
     {
       "matches": [
         "https://affiliate.shopee.vn/*",

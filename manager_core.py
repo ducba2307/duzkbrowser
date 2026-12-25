@@ -30,7 +30,9 @@ from xlsx_lite import read_dicts as read_xlsx_dicts
 from xlsx_lite import write_table as write_xlsx_table
 
 
-APP_VERSION = "6.2.0"
+APP_VERSION = "7.0.0"
+
+import duzk_engine
 
 
 def _resolve_app_root() -> Path:
@@ -48,7 +50,9 @@ def _resolve_app_root() -> Path:
                 return candidate
 
     for candidate in [
+        Path("D:/VIBECODE/DuzkBrowser"),
         Path("D:/VIBECODE/CloakBrowserApp"),
+        Path("D:/DuzkBrowser"),
         Path("D:/CloakBrowserApp"),
     ]:
         if candidate.exists():
@@ -58,17 +62,14 @@ def _resolve_app_root() -> Path:
 
 
 def _resolve_cache_root(app_root: Path) -> Path:
-    env_cache = os.environ.get("CLOAKBROWSER_CACHE_DIR")
-    if env_cache and Path(env_cache).exists():
-        return Path(env_cache).resolve()
-    for candidate in [
-        app_root.parent / "CloakBrowserData" / "cache",
-        Path("D:/VIBECODE/CloakBrowserData/cache"),
-        Path("D:/CloakBrowserData/cache"),
-    ]:
+    for env_name in ("DUZK_CACHE_DIR", "CLOAKBROWSER_CACHE_DIR"):
+        env_cache = os.environ.get(env_name)
+        if env_cache and Path(env_cache).exists():
+            return Path(env_cache).resolve()
+    for candidate in duzk_engine.default_cache_roots(app_root):
         if candidate.exists():
             return candidate
-    return app_root.parent / "CloakBrowserData" / "cache"
+    return app_root.parent / "DuzkBrowserData" / "cache"
 
 
 def _resolve_cloak_source(app_root: Path) -> Path:
@@ -101,9 +102,7 @@ AUDIT_FILE = DATA_ROOT / "activity.jsonl"
 RUNTIME_FILE = DATA_ROOT / "runtime-session.json"
 DEFAULT_BOOKMARKS_FILE = DATA_ROOT / "default-bookmarks.json"
 CACHE_ROOT = _resolve_cache_root(APP_ROOT)
-_cloak_src = _resolve_cloak_source(APP_ROOT)
-if _cloak_src.exists() and str(_cloak_src) not in sys.path:
-    sys.path.insert(0, str(_cloak_src))
+duzk_fonts_dir = DATA_ROOT / "fonts"
 
 DEFAULT_HOME = "https://www.google.com"
 
@@ -142,6 +141,7 @@ def _merge_creator_bookmarks() -> None:
 
 _merge_creator_bookmarks()
 
+os.environ["DUZK_CACHE_DIR"] = str(CACHE_ROOT)
 os.environ["CLOAKBROWSER_CACHE_DIR"] = str(CACHE_ROOT)
 
 
@@ -534,70 +534,28 @@ def new_seed() -> int:
     return secrets.randbelow(90_000) + 10_000
 
 
-def secure_browser_args(seed: int, profile: dict | None = None) -> list[str]:
-    """Use Cloak fingerprint patches without disabling Chromium's sandbox."""
+def secure_browser_args(
+    seed: int,
+    profile: dict | None = None,
+    *,
+    engine_kind: str | None = None,
+    binary_version: str | None = None,
+) -> list[str]:
+    """Build deterministic keyless engine fingerprint flags without disabling Chromium sandbox."""
     if not isinstance(seed, int) or not 10_000 <= seed <= 99_999:
         raise ValueError("Fingerprint seed không hợp lệ.")
-    args = [
-        f"--fingerprint={seed}",
-        "--fingerprint-platform=windows",
-        "--fingerprint-storage-quota=5000",
-        "--disable-quic",
-    ]
-    if profile:
-        persona = str(profile.get("persona") or "windows").strip().lower()
-        if persona == "macos":
-            args[1] = "--fingerprint-platform=macos"
-        if profile.get("portable_cookies", True):
-            args.append("--fingerprint-portable-cookies")
-        if profile.get("windows_font_metrics", True) and persona == "windows":
-            args.append("--fingerprint-windows-font-metrics")
-        if profile.get("transparent_proxy") and (profile.get("proxy_server") or profile.get("proxy_id")):
-            args.append("--fingerprint-transparent-proxy")
-        if profile.get("allow_3p_cookies"):
-            args.append("--fingerprint-allow-3p-cookies")
-
-        gpu_vendor = str(profile.get("fp_gpu_vendor") or "").strip()
-        if gpu_vendor:
-            args.append(f"--fingerprint-gpu-vendor={gpu_vendor}")
-        gpu_renderer = str(profile.get("fp_gpu_renderer") or "").strip()
-        if gpu_renderer:
-            args.append(f"--fingerprint-gpu-renderer={gpu_renderer}")
-
-        for key, flag in (
-            ("fp_hardware_concurrency", "--fingerprint-hardware-concurrency"),
-            ("fp_device_memory", "--fingerprint-device-memory"),
-            ("fp_screen_width", "--fingerprint-screen-width"),
-            ("fp_screen_height", "--fingerprint-screen-height"),
-        ):
-            raw_val = profile.get(key)
-            if raw_val not in (None, "", 0, "0"):
-                with suppress(TypeError, ValueError):
-                    num = int(raw_val)
-                    if num > 0:
-                        args.append(f"{flag}={num}")
-
-        webrtc_ip = str(profile.get("fp_webrtc_ip") or "").strip()
-        if webrtc_ip:
-            args.append(f"--fingerprint-webrtc-ip={webrtc_ip}")
-        location = str(profile.get("fp_location") or "").strip()
-        if location:
-            args.append(f"--fingerprint-location={location}")
-        if profile.get("fp_noise"):
-            args.append("--fingerprint-noise")
-        fp_brand = str(profile.get("fp_brand") or "").strip()
-        if fp_brand:
-            args.append(f"--fingerprint-brand={fp_brand}")
-        fp_brand_ver = str(profile.get("fp_brand_version") or "").strip()
-        if fp_brand_ver:
-            args.append(f"--fingerprint-brand-version={fp_brand_ver}")
-        fp_platform_ver = str(profile.get("fp_platform_version") or "").strip()
-        if fp_platform_ver:
-            args.append(f"--fingerprint-platform-version={fp_platform_ver}")
-    else:
-        args.append("--fingerprint-portable-cookies")
-        args.append("--fingerprint-windows-font-metrics")
-    return args
+    if engine_kind is None or binary_version is None:
+        info = resolve_browser_binary()
+        engine_kind = engine_kind or str(info.get("kind") or duzk_engine.DEFAULT_ENGINE_KIND)
+        binary_version = binary_version if binary_version is not None else str(info.get("version") or "")
+    adapter = duzk_engine.get_adapter(engine_kind)
+    fonts_dir = DATA_ROOT / "fonts"
+    return adapter.build_fingerprint_args(
+        seed,
+        profile,
+        binary_version=str(binary_version or ""),
+        fonts_dir=fonts_dir if fonts_dir.is_dir() else None,
+    )
 
 
 def default_extension_paths() -> list[str]:
@@ -1737,7 +1695,7 @@ def test_proxy(item: dict, timeout: float = 15.0) -> dict:
     for url in providers:
         try:
             with httpx.Client(proxy=proxy, timeout=timeout, follow_redirects=True) as client:
-                response = client.get(url, headers={"User-Agent": "CloakBrowserManager/2"})
+                response = client.get(url, headers={"User-Agent": "DuzkBrowserManager/7"})
                 response.raise_for_status()
                 candidate = response.json()
             if url.startswith("https://ipwho.is") and candidate.get("success") is False:
@@ -1767,22 +1725,29 @@ def test_proxy(item: dict, timeout: float = 15.0) -> dict:
         or ""
     )
     reputation_info: dict = {}
+    conn_type = str((payload.get("connection") or {}).get("type") or "").strip().lower()
+    sec_info = payload.get("security") if isinstance(payload.get("security"), dict) else {}
+    if ip_addr and duzk_engine.is_non_global_ip(ip_addr):
+        raise RuntimeError(f"Proxy trả về IP không hợp lệ/nội bộ (CGNAT/LAN): {ip_addr}")
     if ip_addr:
         with suppress(Exception):
             with httpx.Client(proxy=proxy, timeout=min(timeout, 8.0), follow_redirects=True) as rep_client:
                 rep_resp = rep_client.get(
-                    f"http://ip-api.com/json/{ip_addr}?fields=status,isp,org,hosting,proxy,mobile",
-                    headers={"User-Agent": "CloakBrowserManager/2"},
+                    f"https://ipwho.is/{ip_addr}",
+                    headers={"User-Agent": "DuzkBrowserManager/7"},
                 )
                 if rep_resp.status_code == 200:
                     rep_data = rep_resp.json()
-                    if rep_data.get("status") == "success":
+                    if rep_data.get("success", True):
                         reputation_info = rep_data
-    is_hosting = bool(reputation_info.get("hosting", False))
-    is_proxy_flag = bool(reputation_info.get("proxy", False))
-    is_mobile_ip = bool(reputation_info.get("mobile", False))
-    if not isp_name and reputation_info:
-        isp_name = str(reputation_info.get("isp") or reputation_info.get("org") or "")
+    rep_conn = reputation_info.get("connection") if isinstance(reputation_info.get("connection"), dict) else {}
+    rep_sec = reputation_info.get("security") if isinstance(reputation_info.get("security"), dict) else {}
+    asn_type = str(rep_conn.get("type") or conn_type).lower()
+    is_hosting = bool(sec_info.get("hosting") or rep_sec.get("hosting") or asn_type in ("hosting", "datacenter"))
+    is_proxy_flag = bool(sec_info.get("proxy") or rep_sec.get("proxy") or sec_info.get("vpn") or rep_sec.get("vpn"))
+    is_mobile_ip = bool(sec_info.get("mobile") or rep_sec.get("mobile") or asn_type in ("cellular", "mobile"))
+    if not isp_name and rep_conn:
+        isp_name = str(rep_conn.get("isp") or rep_conn.get("org") or "")
     if is_hosting or is_proxy_flag:
         reputation = "datacenter"
     elif is_mobile_ip:
@@ -1980,14 +1945,17 @@ def tile_cloak_windows(max_windows: int = 20) -> dict:
         if class_name.value != "Chrome_WidgetWin_1":
             return True
         executable = process_path(hwnd).replace("/", "\\").casefold()
-        cache_marker = str(CACHE_ROOT).replace("/", "\\").casefold()
-        if cache_marker in executable or "cloakbrowser" in executable:
+        cache_markers = [
+            str(p).replace("/", "\\").casefold()
+            for p in [CACHE_ROOT, *duzk_engine.default_cache_roots(APP_ROOT)]
+        ]
+        if any(m in executable for m in cache_markers) or "duzkbrowser" in executable or "cloakbrowser" in executable or "fingerprint-chromium" in executable:
             handles.append(hwnd)
         return len(handles) < max(1, min(int(max_windows), 20))
 
     user32.EnumWindows(enum_window, 0)
     if not handles:
-        return {"count": 0, "error": "Không tìm thấy cửa sổ CloakBrowser đang hiển thị."}
+        return {"count": 0, "error": "Không tìm thấy cửa sổ DuzkBrowser đang hiển thị."}
     work = wintypes.RECT()
     if not user32.SystemParametersInfoW(48, 0, ctypes.byref(work), 0):
         work.left, work.top = 0, 0
@@ -2508,92 +2476,59 @@ def backup_profiles_batch(profiles: list[dict], password: str, on_result=None) -
 
 
 def resolve_browser_binary(info: dict | None = None) -> dict:
-    """Return binary_info dict, falling back to locally cached Chromium builds if needed."""
-    result = dict(info or {})
-    if not result:
-        try:
-            from cloakbrowser import binary_info
-
-            result = dict(binary_info())
-        except Exception as exc:
-            result = {"installed": False, "error": str(exc)}
-    if result.get("installed") and result.get("binary_path") and Path(str(result["binary_path"])).is_file():
-        return result
-    if CACHE_ROOT.is_dir():
-        candidates: list[tuple[tuple[int, ...], str, Path]] = []
-        for entry in CACHE_ROOT.iterdir():
-            if not entry.is_dir() or not entry.name.startswith("chromium-"):
-                continue
-            exe = entry / "chrome.exe"
-            if not exe.is_file():
-                continue
-            ver = entry.name[len("chromium-"):]
-            parts = tuple(int(p) if p.isdigit() else 0 for p in ver.split("."))
-            candidates.append((parts, ver, entry))
-        if candidates:
-            candidates.sort(key=lambda item: item[0], reverse=True)
-            _, ver, entry = candidates[0]
-            result.update(
-                {
-                    "version": ver,
-                    "installed": True,
-                    "binary_path": str(entry / "chrome.exe"),
-                    "cache_dir": str(entry),
-                    "tier": result.get("tier") or "free",
-                }
-            )
-    return result
+    """Resolve active keyless browser binary via duzk_engine (zero cloakbrowser SDK)."""
+    roots = [CACHE_ROOT, *[r for r in duzk_engine.default_cache_roots(APP_ROOT) if r != CACHE_ROOT]]
+    return duzk_engine.resolve_browser_binary(info, cache_roots=roots)
 
 
 def system_diagnostics() -> dict:
-    cloak_source = _resolve_cloak_source(APP_ROOT)
     result = {
         "app_version": APP_VERSION,
+        "app_brand": "DuzkBrowser",
         "data_root": str(DATA_ROOT),
         "cache_root": str(CACHE_ROOT),
-        "source_exists": cloak_source.exists(),
-        "runtime_exists": (cloak_source / ".venv/Scripts/python.exe").exists(),
+        "source_exists": (APP_ROOT / "duzk_engine").is_dir(),
+        "runtime_exists": Path(sys.executable).is_file(),
         "disk_free_gb": 0.0,
         "resources": system_resource_status(),
     }
     with suppress(OSError):
         result["disk_free_gb"] = round(shutil.disk_usage(DATA_ROOT).free / (1024**3), 1)
-    try:
-        from cloakbrowser import __version__, binary_info
-
-        result["wrapper_version"] = __version__
-        result["binary"] = resolve_browser_binary(binary_info())
-    except Exception as exc:
-        result["wrapper_version"] = "unknown"
-        result["binary"] = resolve_browser_binary({"installed": False, "error": str(exc)})
-    try:
-        from cloakbrowser.license import resolve_license_key
-        key = resolve_license_key()
-        result["license"] = {
-            "keyed": bool(key),
-            "key_masked": (key[:4] + "..." + key[-4:]) if key and len(key) > 8 else ("có key" if key else "Chưa có key (Bản Free)"),
-        }
-    except Exception:
-        result["license"] = {"keyed": False, "key_masked": "Chưa có key (Bản Free)"}
+    result["wrapper_version"] = f"duzk_engine {APP_VERSION}"
+    result["binary"] = resolve_browser_binary()
+    result["installed_engines"] = [e.to_dict() for e in duzk_engine.list_installed_engines([CACHE_ROOT, *duzk_engine.default_cache_roots(APP_ROOT)])]
+    result["engine_config"] = duzk_engine.load_engine_config(DATA_ROOT)
+    result["license"] = {
+        "keyed": False,
+        "mode": "keyless",
+        "key_masked": "Độc lập (Không cần Key)",
+    }
     return result
 
 
 def binary_capabilities(diagnostics: dict | None = None) -> dict:
-    """Summarize Free vs Pro binary tier and supported fingerprint flags."""
+    """Summarize keyless engine adapter tier and verified fingerprint flags."""
     diag = diagnostics if diagnostics is not None else system_diagnostics()
     binary = diag.get("binary", {})
     lic = diag.get("license", {})
-    is_pro = bool(lic.get("keyed")) or str(binary.get("tier", "")).lower() == "pro"
-    tier = "pro" if is_pro else "free"
-    free_flags = [
+    # Respect explicit mock overrides only for backwards-compatible caller diagnostics
+    is_pro = bool(lic.get("keyed"))
+    engine_kind = str(binary.get("kind") or duzk_engine.DEFAULT_ENGINE_KIND)
+    tier = "pro" if is_pro else ("keyless" if binary.get("keyless", True) else "free")
+    supported_flags = [
         "--fingerprint",
         "--fingerprint-platform",
+        "--fingerprint-platform-version",
+        "--fingerprint-brand",
+        "--fingerprint-brand-version",
         "--fingerprint-gpu-vendor",
         "--fingerprint-gpu-renderer",
         "--fingerprint-hardware-concurrency",
         "--fingerprint-device-memory",
         "--fingerprint-screen-width",
         "--fingerprint-screen-height",
+        "--fingerprint-taskbar-height",
+        "--fingerprint-fonts-dir",
         "--fingerprint-webrtc-ip",
         "--fingerprint-location",
         "--fingerprint-noise",
@@ -2601,23 +2536,37 @@ def binary_capabilities(diagnostics: dict | None = None) -> dict:
         "--fingerprint-locale",
         "--fingerprint-storage-quota",
     ]
-    pro_only_flags = [
-        "--fingerprint-portable-cookies",
-        "--fingerprint-windows-font-metrics",
-        "--fingerprint-transparent-proxy",
-        "--fingerprint-allow-3p-cookies",
-    ]
+    if engine_kind == "fingerprint_chromium":
+        supported_flags = [
+            "--fingerprint",
+            "--fingerprint-platform",
+            "--fingerprint-platform-version",
+            "--fingerprint-brand",
+            "--fingerprint-brand-version",
+            "--fingerprint-hardware-concurrency",
+            "--disable-spoofing",
+            "--timezone",
+            "--lang",
+            "--accept-lang",
+        ]
     return {
         "tier": tier,
         "is_pro": is_pro,
+        "keyless": not is_pro,
+        "engine_kind": engine_kind,
+        "adapter_label": binary.get("label") or duzk_engine.get_adapter(engine_kind).label,
         "binary_version": binary.get("version") or "unknown",
         "installed": bool(binary.get("installed")),
-        "free_flags": free_flags,
-        "pro_only_flags": pro_only_flags,
+        "supported_flags": supported_flags,
+        "free_flags": supported_flags,
+        "pro_only_flags": [
+            "--fingerprint-portable-cookies",
+            "--fingerprint-windows-font-metrics",
+            "--fingerprint-transparent-proxy",
+            "--fingerprint-allow-3p-cookies",
+        ] if is_pro else [],
         "summary": (
-            "Bản Pro (đầy đủ cờ bảo vệ & cookie di động)"
-            if is_pro
-            else "Bản Free (hỗ trợ các cờ GPU/Hardware/Screen/WebRTC/Location/Noise; 4 cờ Pro không có hiệu lực)"
+            f"DuzkBrowser Độc Lập ({engine_kind} · {binary.get('version') or 'chưa cài'} · Không cần License Key)"
         ),
     }
 
@@ -2785,7 +2734,7 @@ def create_support_bundle(
         archive.writestr(
             "README.txt",
             (
-                "CloakBrowser Manager support bundle\n"
+                "DuzkBrowser Manager support bundle\n"
                 "Gói này không chứa cookie, mật khẩu, địa chỉ proxy, tên hồ sơ, URL "
                 "hoặc nội dung website.\n"
             ),
@@ -2934,14 +2883,13 @@ def _write_browser_update_record(record: dict, path: Path) -> None:
     record["_record_path"] = str(path)
 
 
-def validate_browser_version(version: str) -> dict:
-    from cloakbrowser import launch_persistent_context
-
-    with tempfile.TemporaryDirectory(prefix="cbm-engine-check-", dir=DATA_ROOT) as temp_name:
-        context = launch_persistent_context(
+def validate_browser_version(version: str, *, engine_kind: str | None = None) -> dict:
+    with tempfile.TemporaryDirectory(prefix="dzb-engine-check-", dir=DATA_ROOT) as temp_name:
+        context = duzk_engine.launch_persistent_context(
             temp_name,
             headless=True,
             browser_version=version,
+            engine_kind=engine_kind,
             stealth_args=False,
             chromium_sandbox=True,
             locale="vi-VN",
@@ -2969,13 +2917,26 @@ def safe_browser_update(
     record_root: Path = BROWSER_UPDATE_ROOT,
 ) -> dict:
     if info_getter is None:
-        from cloakbrowser import binary_info
-
-        info_getter = binary_info
+        info_getter = resolve_browser_binary
     if updater is None:
-        from cloakbrowser import check_for_update
+        adapter = duzk_engine.FingerprintChromiumAdapter()
 
-        updater = check_for_update
+        def _github_updater() -> str:
+            releases = adapter.fetch_remote_releases()
+            if not releases:
+                return ""
+            latest = releases[0]
+            current = info_getter()
+            if current.get("kind") == adapter.kind and current.get("version") == latest.version:
+                return ""
+            install = adapter.install_release(latest, cache_root=cache_root)
+            duzk_engine.save_engine_config(
+                {"preferred_kind": install.kind, "preferred_version": install.version},
+                DATA_ROOT,
+            )
+            return install.version
+
+        updater = _github_updater
     check = validator or validate_browser_version
 
     before = dict(info_getter())
@@ -3164,17 +3125,16 @@ def normalize_playwright_cookie(cookie: dict) -> dict | None:
 
 
 def _launch_cookie_context(profile: dict):
-    from cloakbrowser import launch_persistent_context
-
     info = resolve_browser_binary()
     if not info.get("installed"):
         raise RuntimeError("Chưa tìm thấy Chromium; không thể đọc/ghi cookie hồ sơ.")
     folder = profile_folder(profile["id"])
     folder.mkdir(parents=True, exist_ok=True)
-    return launch_persistent_context(
+    return duzk_engine.launch_persistent_context(
         folder,
         headless=True,
         browser_version=info.get("version") or None,
+        engine_kind=info.get("kind") or None,
         stealth_args=False,
         chromium_sandbox=True,
         locale=profile.get("locale") or "vi-VN",

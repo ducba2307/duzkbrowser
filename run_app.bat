@@ -1,5 +1,9 @@
 @echo off
-set "CLOAKBROWSER_CACHE_DIR=%~dp0..\CloakBrowserData\cache"
+if exist "%~dp0..\DuzkBrowserData\cache" (
+    set "DUZK_CACHE_DIR=%~dp0..\DuzkBrowserData\cache"
+) else (
+    set "DUZK_CACHE_DIR=%~dp0..\CloakBrowserData\cache"
+)
 cd /d "%~dp0"
 if exist "%~dp0dist\CloakBrowserManager\CloakBrowserManager.exe" (
     start "" "%~dp0dist\CloakBrowserManager\CloakBrowserManager.exe"

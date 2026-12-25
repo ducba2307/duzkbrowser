@@ -1,14 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
-import sys
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 source = Path(SPECPATH)
-cloak_root = source.parent / 'CloakBrowser'
-if not cloak_root.exists():
-    cloak_root = Path('D:/VIBECODE/CloakBrowser')
-if cloak_root.exists() and str(cloak_root) not in sys.path:
-    sys.path.insert(0, str(cloak_root))
 
 datas = [
     (str(source / 'profile_import_template.csv'), '.'),
@@ -16,9 +10,11 @@ datas = [
 ]
 binaries = []
 hiddenimports = [
-    'cloakbrowser',
+    'duzk_engine',
     'geoip2.database',
+    'maxminddb',
     'socksio',
+    'httpx',
     'api_server',
     'synchronizer',
     'extensions_core',
@@ -37,12 +33,7 @@ hiddenimports = [
     'dialogs_creator',
     'dialogs_integrations',
 ]
-hiddenimports += collect_submodules('cloakbrowser')
-
-cloak_ret = collect_all('cloakbrowser')
-datas += cloak_ret[0]
-binaries += cloak_ret[1]
-hiddenimports += cloak_ret[2]
+hiddenimports += collect_submodules('duzk_engine')
 
 tmp_ret = collect_all('playwright')
 datas += tmp_ret[0]
@@ -52,14 +43,14 @@ hiddenimports += tmp_ret[2]
 
 a = Analysis(
     [str(source / 'app.py')],
-    pathex=[str(source), str(cloak_root)],
+    pathex=[str(source)],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['cloakbrowser'],
     noarchive=False,
     optimize=0,
 )

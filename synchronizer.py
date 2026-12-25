@@ -166,13 +166,18 @@ def _get_process_image_path(pid: int) -> str:
                 pass
 
 
-def _is_cloakbrowser_exe(exe_path: str, path_marker: str = "CloakBrowserData/cache") -> bool:
-    """Check whether *exe_path* points to chrome.exe inside CloakBrowserData/cache."""
+_DEFAULT_CACHE_MARKERS: tuple[str, ...] = ("DuzkBrowserData/cache", "CloakBrowserData/cache")
+
+
+def _is_cloakbrowser_exe(exe_path: str, path_marker: str | None = None) -> bool:
+    """Check whether *exe_path* points to chrome.exe inside DuzkBrowser/CloakBrowser cache."""
     if not exe_path:
         return False
     norm_exe = os.path.normcase(os.path.normpath(exe_path))
-    norm_marker = os.path.normcase(os.path.normpath(path_marker))
-    return norm_exe.endswith(os.path.normcase("chrome.exe")) and (norm_marker in norm_exe)
+    if not norm_exe.endswith(os.path.normcase("chrome.exe")):
+        return False
+    markers = (path_marker,) if path_marker else _DEFAULT_CACHE_MARKERS
+    return any(os.path.normcase(os.path.normpath(m)) in norm_exe for m in markers)
 
 
 def _get_window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
@@ -220,16 +225,9 @@ def _get_window_title(hwnd: int) -> str:
 def enumerate_cloakbrowser_windows(
     pids: Iterable[int] | None = None,
     hwnds: Iterable[int] | None = None,
-    path_marker: str = "CloakBrowserData/cache",
+    path_marker: str | None = None,
 ) -> list[WindowInfo]:
-    """Enumerate visible top-level CloakBrowser windows.
-
-    Filters visible top-level windows matching:
-    - *hwnds*, if provided;
-    - *pids*, if provided;
-    - otherwise, processes whose executable is ``chrome.exe`` under *path_marker*
-      (default ``CloakBrowserData/cache``).
-    """
+    """Enumerate visible top-level DuzkBrowser / CloakBrowser windows."""
     if not user32:
         return []
 

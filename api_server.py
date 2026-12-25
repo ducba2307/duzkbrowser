@@ -89,7 +89,7 @@ def build_api_schema(base_url: str = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}") ->
     """Return a concise self-describing API manifest for HTTP/Agent clients."""
     return {
         "ok": True,
-        "name": "CloakBrowser Manager Local API",
+        "name": "DuzkBrowser Manager Local API",
         "version": API_V2_VERSION,
         "v1_version": API_VERSION,
         "base_url": base_url,
@@ -125,6 +125,7 @@ def build_api_schema(base_url: str = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}") ->
             {"method": "POST", "path": "/api/v2/campaigns", "summary": "Create or update a campaign"},
             {"method": "GET", "path": "/api/v2/warmup-schedule", "summary": "Get daily auto-warmup schedule & today summary"},
             {"method": "POST", "path": "/api/v2/warmup-schedule", "summary": "Update daily auto-warmup schedule"},
+            {"method": "POST", "path": "/api/v2/affiliate/clip", "summary": "Save clipped product/affiliate link from extension into AffiliateLinkStore/ContentStore"},
         ],
     }
 
@@ -408,6 +409,18 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
                     )
                     return
                 self._method_not_allowed(method)
+                return
+
+            if path == "/api/v2/affiliate/clip":
+                if method != "POST":
+                    self._method_not_allowed(method)
+                    return
+                self._invoke_dict_callback(
+                    api.on_affiliate_clip,
+                    "on_affiliate_clip",
+                    args=(self._read_json_body(),),
+                    success_status=HTTPStatus.CREATED,
+                )
                 return
 
             if path == "/api/v2/proxies":
@@ -872,6 +885,7 @@ class LocalAPIServer:
         on_upsert_campaign: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         on_get_warmup_schedule: Callable[[], dict[str, Any]] | None = None,
         on_update_warmup_schedule: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        on_affiliate_clip: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         auth_token: str | None = None,
     ) -> None:
         self._host = host
@@ -904,6 +918,7 @@ class LocalAPIServer:
         self.on_upsert_campaign = on_upsert_campaign
         self.on_get_warmup_schedule = on_get_warmup_schedule
         self.on_update_warmup_schedule = on_update_warmup_schedule
+        self.on_affiliate_clip = on_affiliate_clip
         self._auth_token = auth_token.strip() if isinstance(auth_token, str) and auth_token.strip() else None
 
         self._lock = threading.Lock()

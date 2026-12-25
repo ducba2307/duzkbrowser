@@ -418,7 +418,7 @@ def deep_probe_profile_accounts(
             if browser.contexts:
                 cookies = list(browser.contexts[0].cookies())
     else:
-        from cloakbrowser import launch_persistent_context
+        from duzk_engine import launch_persistent_context
 
         folder = Path(profile_dir)
         folder.mkdir(parents=True, exist_ok=True)

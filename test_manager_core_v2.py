@@ -36,6 +36,16 @@ class TestManagerCoreV2(unittest.TestCase):
         self.assertIn("--fingerprint-location=10.76,106.66", args)
         self.assertIn("--fingerprint-noise", args)
 
+        profile_off = dict(profile, fp_noise=False)
+        args_off = core.secure_browser_args(12345, profile_off)
+        self.assertIn("--fingerprint-noise=false", args_off)
+        self.assertNotIn("--fingerprint-noise", args_off)
+
+        args_other = core.secure_browser_args(12346, profile)
+        q1 = next(a for a in args if a.startswith("--fingerprint-storage-quota="))
+        q2 = next(a for a in args_other if a.startswith("--fingerprint-storage-quota="))
+        self.assertNotEqual(q1, q2)
+
     def test_brand_spoofing_and_proxy_reputation_and_uniqueness_report(self) -> None:
         profile = core.default_profile()
         profile.update(
@@ -65,20 +75,28 @@ class TestManagerCoreV2(unittest.TestCase):
         self.assertEqual(rep["items"][0]["uniqueness_status"], "warning")
         self.assertFalse(rep["items"][0]["ok"])
 
-    def test_binary_capabilities_free_vs_pro(self) -> None:
-        free_caps = core.binary_capabilities(
-            {"binary": {"installed": True, "version": "146.0.7680.177.5", "tier": "free"}, "license": {"keyed": False}}
+    def test_binary_capabilities_keyless_and_legacy_override(self) -> None:
+        keyless_caps = core.binary_capabilities(
+            {"binary": {"installed": True, "version": "146.0.7680.177.5", "kind": "chromium_legacy", "keyless": True}, "license": {"keyed": False}}
         )
-        self.assertFalse(free_caps["is_pro"])
-        self.assertEqual(free_caps["tier"], "free")
-        self.assertIn("--fingerprint-gpu-vendor", free_caps["free_flags"])
-        self.assertIn("--fingerprint-portable-cookies", free_caps["pro_only_flags"])
+        self.assertFalse(keyless_caps["is_pro"])
+        self.assertTrue(keyless_caps["keyless"])
+        self.assertEqual(keyless_caps["tier"], "keyless")
+        self.assertEqual(keyless_caps["pro_only_flags"], [])
+        self.assertIn("--fingerprint-gpu-vendor", keyless_caps["supported_flags"])
+        self.assertIn("--fingerprint-taskbar-height", keyless_caps["supported_flags"])
+
+        fp_caps = core.binary_capabilities(
+            {"binary": {"installed": True, "version": "148.0.7778.215", "kind": "fingerprint_chromium", "keyless": True}, "license": {"keyed": False}}
+        )
+        self.assertIn("--disable-spoofing", fp_caps["supported_flags"])
 
         pro_caps = core.binary_capabilities(
             {"binary": {"installed": True, "version": "146.0.7680.177.5"}, "license": {"keyed": True}}
         )
         self.assertTrue(pro_caps["is_pro"])
         self.assertEqual(pro_caps["tier"], "pro")
+        self.assertIn("--fingerprint-portable-cookies", pro_caps["pro_only_flags"])
 
     def test_api_config_persistence_and_rotation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

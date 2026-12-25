@@ -51,7 +51,7 @@ class TestMcpProtocolAndFraming(unittest.TestCase):
         lines = [json.loads(line) for line in out_buf.getvalue().decode("utf-8").splitlines() if line.strip()]
         # 8 responses (notification id=None skipped)
         self.assertEqual([x["id"] for x in lines], [1, 2, 3, 4, 5, 6, 7, 8])
-        self.assertEqual(lines[0]["result"]["serverInfo"]["name"], "cloakbrowser-manager")
+        self.assertEqual(lines[0]["result"]["serverInfo"]["name"], "duzkbrowser-manager")
         tool_names = {t["name"] for t in lines[2]["result"]["tools"]}
         self.assertIn("browser_snapshot", tool_names)
         self.assertIn("find_profiles", tool_names)
