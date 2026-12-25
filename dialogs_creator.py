@@ -615,6 +615,7 @@ class ContentAffiliateDialog(tk.Toplevel):
         media_row.grid(row=1, column=1, sticky="ew", pady=4)
         ttk.Entry(media_row, textvariable=self.pub_media_var).pack(side="left", fill="x", expand=True)
         ttk.Button(media_row, text="Chọn file…", command=self._pick_publish_media).pack(side="left", padx=(6, 0))
+        ttk.Button(media_row, text="⬇ Tải yt-dlp (Proxy)", command=self._download_ytdlp_media).pack(side="left", padx=(6, 0))
 
         ttk.Label(parent, text="Tiêu đề (YouTube):").grid(row=2, column=0, sticky="w", padx=(0, 8), pady=4)
         ttk.Entry(parent, textvariable=self.pub_title_var).grid(row=2, column=1, sticky="ew", pady=4)
@@ -653,6 +654,66 @@ class ContentAffiliateDialog(tk.Toplevel):
         )
         if paths:
             self.pub_media_var.set("; ".join(paths))
+
+    def _download_ytdlp_media(self) -> None:
+        url = simpledialog.askstring(
+            "Tải video yt-dlp (qua Proxy hồ sơ)",
+            "Nhập URL TikTok / YouTube / Facebook / Shopee cần tải về làm nguồn đăng:",
+            parent=self,
+        )
+        if not url or not url.strip():
+            return
+        prof = self._current_profile() or {}
+        proxy_url = ""
+        proxy_id = str(prof.get("proxy_id") or "").strip()
+        if proxy_id:
+            with suppress(Exception):
+                pstore = core.ProxyStore(core.DATA_ROOT / "proxies.json")
+                p_item = pstore.get(proxy_id)
+                if p_item and p_item.get("proxy_server"):
+                    proxy_url = str(p_item["proxy_server"]).strip()
+                    p_user = str(p_item.get("proxy_username") or "").strip()
+                    p_pass = core.unprotect_secret(str(p_item.get("proxy_password") or ""))
+                    if p_user and "://" in proxy_url and "@" not in proxy_url:
+                        scheme, rest = proxy_url.split("://", 1)
+                        creds = f"{p_user}:{p_pass}" if p_pass else p_user
+                        proxy_url = f"{scheme}://{creds}@{rest}"
+
+        self.status_var.set("Đang tải video bằng yt-dlp…")
+
+        def _work() -> None:
+            try:
+                from duzk_engine import session_tools
+
+                res = session_tools.download_media_ytdlp(
+                    url.strip(),
+                    output_dir=core.DATA_ROOT / "media_intake",
+                    proxy_url=proxy_url,
+                )
+
+                def _done() -> None:
+                    if not res.get("ok"):
+                        self.status_var.set("Tải video yt-dlp thất bại.")
+                        messagebox.showerror("Tải yt-dlp thất bại", str(res.get("error") or "Không tải được video."), parent=self)
+                        return
+                    dl_path = str(res["path"])
+                    existing = [p.strip() for p in self.pub_media_var.get().split(";") if p.strip()]
+                    if dl_path not in existing:
+                        existing.append(dl_path)
+                    self.pub_media_var.set("; ".join(existing))
+                    size_mb = round(int(res.get("bytes") or 0) / (1024 * 1024), 2)
+                    self.status_var.set(f"Đã tải {Path(dl_path).name} ({size_mb} MB) sẵn sàng nạp.")
+
+                self._safe_ui_call(_done)
+            except Exception as exc:
+                self._safe_ui_call(
+                    lambda err=str(exc): (
+                        self.status_var.set("Lỗi tải yt-dlp"),
+                        messagebox.showerror("Lỗi yt-dlp", err, parent=self),
+                    )
+                )
+
+        threading.Thread(target=_work, daemon=True).start()
 
     def _build_current_publish_pkg(self) -> dict:
         prof = self._current_profile() or {"id": "", "name": "Profile"}
@@ -778,20 +839,28 @@ class ContentAffiliateDialog(tk.Toplevel):
 
         self.camp_name_var = tk.StringVar()
         self.camp_platform_var = tk.StringVar(value="Facebook")
+        self.camp_cooldown_var = tk.StringVar(value="0")
+        self.camp_daily_limit_var = tk.StringVar(value="0")
         self.camp_aff_var = tk.StringVar()
         self.camp_tags_var = tk.StringVar()
 
         ttk.Label(right, text="Tên chiến dịch:").grid(row=0, column=0, sticky="w", padx=(0, 8), pady=3)
         ttk.Entry(right, textvariable=self.camp_name_var).grid(row=0, column=1, sticky="ew", pady=3)
 
-        ttk.Label(right, text="Nền tảng:").grid(row=1, column=0, sticky="w", padx=(0, 8), pady=3)
+        ttk.Label(right, text="Nền tảng / An toàn:").grid(row=1, column=0, sticky="w", padx=(0, 8), pady=3)
+        plat_row = ttk.Frame(right)
+        plat_row.grid(row=1, column=1, sticky="ew", pady=3)
         ttk.Combobox(
-            right,
+            plat_row,
             textvariable=self.camp_platform_var,
             values=["Facebook", "TikTok", "YouTube", "Shopee"],
             state="readonly",
-            width=20,
-        ).grid(row=1, column=1, sticky="w", pady=3)
+            width=16,
+        ).pack(side="left")
+        ttk.Label(plat_row, text="Cooldown (s):").pack(side="left", padx=(12, 4))
+        ttk.Entry(plat_row, textvariable=self.camp_cooldown_var, width=7).pack(side="left")
+        ttk.Label(plat_row, text="Tối đa/ngày:").pack(side="left", padx=(12, 4))
+        ttk.Entry(plat_row, textvariable=self.camp_daily_limit_var, width=7).pack(side="left")
 
         ttk.Label(right, text="Link Affiliate gốc:").grid(row=2, column=0, sticky="w", padx=(0, 8), pady=3)
         ttk.Entry(right, textvariable=self.camp_aff_var).grid(row=2, column=1, sticky="ew", pady=3)
@@ -987,6 +1056,8 @@ class ContentAffiliateDialog(tk.Toplevel):
                     ledger=self.campaign_ledger,
                     runner_fn=_runner,
                     max_concurrent=2,
+                    min_interval_seconds=float(camp.get("min_interval_seconds") or 0),
+                    max_daily_posts=int(camp.get("max_daily_posts") or 0),
                     stop_event=self._camp_stop_event,
                     on_progress=_on_progress,
                 )
@@ -1053,6 +1124,8 @@ class ContentAffiliateDialog(tk.Toplevel):
         self._editing_campaign_id = ""
         self.camp_name_var.set("")
         self.camp_platform_var.set("Facebook")
+        self.camp_cooldown_var.set("0")
+        self.camp_daily_limit_var.set("0")
         self.camp_aff_var.set("")
         self.camp_urls_text.delete("1.0", "end")
         self.camp_caption_text.delete("1.0", "end")
@@ -1067,6 +1140,8 @@ class ContentAffiliateDialog(tk.Toplevel):
         self._editing_campaign_id = camp["id"]
         self.camp_name_var.set(camp.get("name", ""))
         self.camp_platform_var.set(camp.get("platform", "Facebook"))
+        self.camp_cooldown_var.set(str(int(camp.get("min_interval_seconds") or 0)))
+        self.camp_daily_limit_var.set(str(int(camp.get("max_daily_posts") or 0)))
         self.camp_aff_var.set(camp.get("affiliate_base_url", ""))
         self.camp_urls_text.delete("1.0", "end")
         self.camp_urls_text.insert("1.0", "\n".join(camp.get("target_urls") or []))
@@ -1075,11 +1150,15 @@ class ContentAffiliateDialog(tk.Toplevel):
 
     def _save_campaign(self) -> dict | None:
         try:
+            cooldown_val = max(0, int(float((self.camp_cooldown_var.get() or "0").strip())))
+            daily_val = max(0, int(float((self.camp_daily_limit_var.get() or "0").strip())))
             saved = self.campaign_store.upsert(
                 {
                     "id": self._editing_campaign_id,
                     "name": self.camp_name_var.get().strip(),
                     "platform": self.camp_platform_var.get().strip(),
+                    "min_interval_seconds": cooldown_val,
+                    "max_daily_posts": daily_val,
                     "affiliate_base_url": self.camp_aff_var.get().strip(),
                     "target_urls": self.camp_urls_text.get("1.0", "end").strip(),
                     "caption_template": self.camp_caption_text.get("1.0", "end").strip(),

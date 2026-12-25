@@ -2410,6 +2410,96 @@ class ProxyDialog(tk.Toplevel):
         self.destroy()
 
 
+class StickyProxyDialog(tk.Toplevel):
+    """Builder dialog for residential backconnect sticky proxies (Decodo, Oxylabs, BrightData, Generic)."""
+
+    def __init__(self, parent: tk.Misc):
+        super().__init__(parent)
+        self.result: dict | None = None
+        self.title("Tạo Sticky Backconnect Proxy")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+
+        from duzk_engine import session_tools
+
+        shell = ttk.Frame(self, padding=18)
+        shell.pack(fill="both", expand=True)
+        ttk.Label(shell, text="Tạo Sticky Session Proxy", style="Section.TLabel").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+
+        self.name_var = tk.StringVar()
+        self.provider_var = tk.StringVar(value="decodo")
+        self.protocol_var = tk.StringVar(value="http")
+        self.host_var = tk.StringVar()
+        self.port_var = tk.StringVar(value="10001")
+        self.base_user_var = tk.StringVar()
+        self.pass_var = tk.StringVar()
+        self.country_var = tk.StringVar(value="vn")
+        self.city_var = tk.StringVar()
+        self.session_var = tk.StringVar()
+        self.ttl_var = tk.StringVar(value="30")
+
+        ttk.Label(shell, text="Nhà cung cấp").grid(row=1, column=0, sticky="w", padx=(0, 12), pady=5)
+        ttk.Combobox(shell, textvariable=self.provider_var, values=list(session_tools.BACKCONNECT_PROVIDERS), state="readonly", width=38).grid(row=1, column=1, sticky="ew", pady=5)
+
+        ttk.Label(shell, text="Giao thức").grid(row=2, column=0, sticky="w", padx=(0, 12), pady=5)
+        ttk.Combobox(shell, textvariable=self.protocol_var, values=["http", "https", "socks5"], state="readonly", width=38).grid(row=2, column=1, sticky="ew", pady=5)
+
+        rows = [
+            ("Tên hiển thị (tuỳ chọn)", self.name_var, False),
+            ("Gateway Host *", self.host_var, False),
+            ("Port *", self.port_var, False),
+            ("Base Username *", self.base_user_var, False),
+            ("Password *", self.pass_var, True),
+            ("Quốc gia (vd: vn, us)", self.country_var, False),
+            ("Thành phố (vd: hanoi)", self.city_var, False),
+            ("Session ID (trống = ngẫu nhiên)", self.session_var, False),
+            ("Thời lượng Sticky (phút)", self.ttl_var, False),
+        ]
+        for idx, (lbl, var, secret) in enumerate(rows, start=3):
+            ttk.Label(shell, text=lbl).grid(row=idx, column=0, sticky="w", padx=(0, 12), pady=5)
+            ttk.Entry(shell, textvariable=var, show="•" if secret else "", width=40).grid(row=idx, column=1, sticky="ew", pady=5)
+
+        btns = ttk.Frame(shell)
+        btns.grid(row=12, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        ttk.Button(btns, text="Hủy", command=self.destroy).pack(side="right")
+        ttk.Button(btns, text="Tạo & Lưu", style="Accent.TButton", command=self._build_and_save).pack(side="right", padx=(0, 8))
+        _theme_dialog(self)
+
+    def _build_and_save(self) -> None:
+        from duzk_engine import session_tools
+
+        try:
+            port_val = int((self.port_var.get() or "0").strip())
+            ttl_raw = (self.ttl_var.get() or "").strip()
+            ttl_val = int(ttl_raw) if ttl_raw else None
+            built = session_tools.build_sticky_proxy(
+                provider=self.provider_var.get().strip(),
+                host=self.host_var.get().strip(),
+                port=port_val,
+                base_username=self.base_user_var.get().strip(),
+                password=self.pass_var.get(),
+                protocol=self.protocol_var.get().strip(),
+                country=self.country_var.get().strip(),
+                city=self.city_var.get().strip(),
+                session_id=self.session_var.get().strip(),
+                session_duration_minutes=ttl_val,
+            )
+            server = core.normalize_proxy_server(built["server"])
+        except Exception as exc:
+            messagebox.showerror("Cấu hình Sticky Proxy không hợp lệ", str(exc), parent=self)
+            return
+
+        display_name = self.name_var.get().strip() or f"{built['provider']}-{built['country'] or 'sticky'}-{built['session_id'][:8]}"
+        self.result = {
+            "name": display_name,
+            "proxy_server": server,
+            "proxy_username": built["username"],
+            "proxy_password": core.protect_secret(built["password"]),
+        }
+        self.destroy()
+
+
 class ProxyManagerDialog(tk.Toplevel):
     def __init__(self, parent: tk.Misc, store: core.ProxyStore):
         super().__init__(parent)
@@ -2450,6 +2540,7 @@ class ProxyManagerDialog(tk.Toplevel):
         buttons = ttk.Frame(shell)
         buttons.pack(fill="x", pady=(12, 0))
         ttk.Button(buttons, text="＋ Thêm", style="Accent.TButton", command=self._add).pack(side="left")
+        ttk.Button(buttons, text="＋ Sticky Proxy", command=self._add_sticky).pack(side="left", padx=(8, 0))
         ttk.Button(buttons, text="Sửa", command=self._edit).pack(side="left", padx=(8, 0))
         self.test_button = ttk.Button(buttons, text="Kiểm tra", command=self._test)
         self.test_button.pack(side="left", padx=(8, 0))
@@ -2502,6 +2593,14 @@ class ProxyManagerDialog(tk.Toplevel):
         if dialog.result:
             item = self.store.upsert(dialog.result)
             core.audit("proxy.create", detail=item.get("name", ""))
+            self._refresh(item["id"])
+
+    def _add_sticky(self) -> None:
+        dialog = StickyProxyDialog(self)
+        self.wait_window(dialog)
+        if dialog.result:
+            item = self.store.upsert(dialog.result)
+            core.audit("proxy.create_sticky", detail=item.get("name", ""))
             self._refresh(item["id"])
 
     def _edit(self) -> None:
@@ -3344,6 +3443,7 @@ class SafeWorkflowDialog(tk.Toplevel):
         ttk.Button(tpl_bar, text="Tải mẫu", command=self._load_selected_template).pack(side="left")
         ttk.Button(tpl_bar, text="Lưu thành mẫu", command=self._save_template).pack(side="left", padx=(6, 0))
         ttk.Button(tpl_bar, text="Xóa mẫu", command=self._delete_template).pack(side="left", padx=(6, 0))
+        ttk.Button(tpl_bar, text="⚡ Macro Tìm kiếm", command=self._insert_search_macro).pack(side="left", padx=(6, 0))
         ttk.Button(tpl_bar, text="Nạp biến CSV/JSON", command=self._load_variables_file).pack(side="right")
 
         self.vars_status_var = tk.StringVar(value="Biến dữ liệu: Chưa nạp")
@@ -3580,6 +3680,42 @@ class SafeWorkflowDialog(tk.Toplevel):
         updated = list(self.steps) + [validated]
         self._set_steps(updated)
         self._refresh_step_tree(len(updated) - 1)
+
+    def _insert_search_macro(self) -> None:
+        from duzk_engine import session_tools
+
+        macros = session_tools.get_supported_macros()
+        picker = tk.Toplevel(self)
+        picker.title("Chèn Macro Tìm kiếm")
+        picker.resizable(False, False)
+        picker.transient(self)
+        picker.grab_set()
+        frame = ttk.Frame(picker, padding=16)
+        frame.pack(fill="both", expand=True)
+
+        macro_var = tk.StringVar(value=macros[0] if macros else "@tiktok_search")
+        query_var = tk.StringVar()
+        ttk.Label(frame, text="Nền tảng Macro:").grid(row=0, column=0, sticky="w", padx=(0, 8), pady=5)
+        ttk.Combobox(frame, textvariable=macro_var, values=macros, state="readonly", width=26).grid(row=0, column=1, sticky="ew", pady=5)
+        ttk.Label(frame, text="Từ khóa tìm kiếm:").grid(row=1, column=0, sticky="w", padx=(0, 8), pady=5)
+        ttk.Entry(frame, textvariable=query_var, width=28).grid(row=1, column=1, sticky="ew", pady=5)
+
+        def _apply() -> None:
+            url = session_tools.expand_macro(macro_var.get().strip(), query_var.get().strip())
+            if not url:
+                messagebox.showerror("Macro không hợp lệ", "Không tìm thấy macro đã chọn.", parent=picker)
+                return
+            step = {"action": "goto", "url": url}
+            updated = list(self.steps) + [step]
+            self._set_steps(updated)
+            self._refresh_step_tree(len(updated) - 1)
+            picker.destroy()
+
+        btns = ttk.Frame(frame)
+        btns.grid(row=2, column=0, columnspan=2, sticky="e", pady=(10, 0))
+        ttk.Button(btns, text="Hủy", command=picker.destroy).pack(side="right")
+        ttk.Button(btns, text="Chèn bước", style="Accent.TButton", command=_apply).pack(side="right", padx=(0, 6))
+        _theme_dialog(picker)
 
     def _update_selected_step(self) -> None:
         idx = self._selected_step_index()

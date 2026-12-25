@@ -694,6 +694,8 @@ class CampaignStore:
                 "profile_ids": [str(pid) for pid in (data.get("profile_ids") or []) if str(pid).strip()],
                 "delay_min_sec": max(1, int(data.get("delay_min_sec") or 5)),
                 "delay_max_sec": max(2, int(data.get("delay_max_sec") or 15)),
+                "min_interval_seconds": max(0, int(float(data.get("min_interval_seconds") or 0))),
+                "max_daily_posts": max(0, int(float(data.get("max_daily_posts") or 0))),
                 "created_at": existing["created_at"] if existing else now,
                 "updated_at": now,
             }

@@ -45,7 +45,7 @@ class LocalAPIDialog(tk.Toplevel):
         self.stop_fn = stop_fn
         self.api_cfg = core.load_api_config()
         self.title("Local REST API & AI Agent (MCP)")
-        self.geometry("650x620")
+        self.geometry("680x680")
         self.resizable(False, False)
         self.transient(parent)
 
@@ -103,7 +103,7 @@ class LocalAPIDialog(tk.Toplevel):
             command=self._save_prefs,
         ).pack(anchor="w", pady=(0, 8))
 
-        mcp_box = ttk.LabelFrame(shell, text="AI Agent — MCP Server (stdio)", padding=10)
+        mcp_box = ttk.LabelFrame(shell, text="AI Agent — MCP Server (stdio & Streamable HTTP 2026)", padding=10)
         mcp_box.pack(fill="x", pady=(0, 8))
         mcp_cfg = self._build_mcp_config()
         srv_cfg = mcp_cfg["mcpServers"]["cloakbrowser"]
@@ -114,28 +114,40 @@ class LocalAPIDialog(tk.Toplevel):
         ttk.Entry(mcp_row, textvariable=self.mcp_cmd_var, state="readonly").pack(side="left", fill="x", expand=True)
         ttk.Button(
             mcp_row,
-            text="Sao chép cấu hình MCP (JSON)",
+            text="Sao chép MCP stdio (JSON)",
             style="Accent.TButton",
             command=self._copy_mcp_config,
         ).pack(side="left", padx=(8, 0))
+
+        self.mcp_http_url_var = tk.StringVar()
+        http_row = ttk.Frame(mcp_box)
+        http_row.pack(fill="x", pady=(6, 0))
+        ttk.Label(http_row, text="Streamable HTTP:").pack(side="left")
+        ttk.Entry(http_row, textvariable=self.mcp_http_url_var, state="readonly").pack(side="left", fill="x", expand=True, padx=(6, 0))
+        ttk.Button(
+            http_row,
+            text="Sao chép MCP HTTP (JSON)",
+            command=self._copy_mcp_http_config,
+        ).pack(side="left", padx=(8, 0))
         ttk.Label(
             mcp_box,
-            text="Hybrid thông minh: tự dùng chung phiên GUI qua 127.0.0.1 khi app mở, và tự chạy độc lập khi GUI đóng.",
+            text="Hỗ trợ MCP 2026-07-28 (ARIA [eN], x-ref, Tasks bất đồng bộ, outputSchema) qua stdio hoặc POST/GET /mcp.",
             style="Muted.TLabel",
         ).pack(anchor="w", pady=(6, 0))
 
         endpoints_text = (
             "Header bắt buộc: Authorization: Bearer <token>\n"
-            "MCP Tools: find_profiles, get_profile_detail, scan_accounts, create/update/clone/delete_profile,\n"
-            "  start/stop_profile, get_2fa_otp, get/set_cookies, browser_snapshot, browser_interact,\n"
-            "  browser_eval_js, browser_screenshot, browser_tabs, run_workflow, content_library, affiliate_links\n"
+            "MCP Streamable HTTP: POST/GET http://127.0.0.1:<port>/mcp (batch, notification 202, tasks/*)\n"
+            "MCP Tools (46 tools): find_profiles, start/stop_profile, browser_snapshot [eN], browser_click_ref,\n"
+            "  browser_type_ref, browser_extract_schema, browser_wait_for_network_idle, browser_macros,\n"
+            "  browser_downloads, build_sticky_proxy, media_intake_ytdlp, run_campaign, get_async_task\n"
             "REST API Endpoints:\n"
-            "  GET  /api/v1/health | /api/v2/health | /api/v2/schema\n"
+            "  GET  /api/v1/health | /api/v2/health | /api/v2/schema | GET/POST /mcp\n"
             "  GET  /api/v1/profiles  |  GET/POST /api/v2/profiles  (?q=&platform=&group=&account=)\n"
             "  GET/PATCH/DELETE /api/v2/profiles/<id>  |  POST /api/v2/profiles/<id>/clone\n"
             "  POST /api/v2/profiles/scan-accounts     |  GET  /api/v2/profiles/<id>/otp\n"
             "  POST /api/v1/profiles/<id>/start        |  POST /api/v1/profiles/<id>/stop\n"
-            "  POST /api/v2/profiles/<id>/workflow-sync (trả kết quả đồng bộ)\n"
+            "  POST /api/v2/profiles/<id>/workflow-sync |  POST /api/v2/affiliate/clip\n"
             "  GET/POST /api/v1/profiles/<id>/cookies  |  GET/POST /api/v2/proxies"
         )
         box = tk.Text(shell, height=11, font=("Consolas", 9), wrap="word")
@@ -178,12 +190,15 @@ class LocalAPIDialog(tk.Toplevel):
         if running:
             self.status_var.set(f"Trạng thái: Đang chạy tại {srv.base_url}")
             self.url_var.set(srv.base_url)
+            self.mcp_http_url_var.set(f"{srv.base_url}/mcp")
             self.toggle_btn.configure(text="Tắt API")
             self.port_entry.configure(state="disabled")
         else:
             port_text = self.port_var.get().strip() or str(api_server.DEFAULT_PORT)
+            base_u = f"http://{api_server.DEFAULT_HOST}:{port_text}"
             self.status_var.set("Trạng thái: Đã dừng")
-            self.url_var.set(f"http://{api_server.DEFAULT_HOST}:{port_text}")
+            self.url_var.set(base_u)
+            self.mcp_http_url_var.set(f"{base_u}/mcp")
             self.toggle_btn.configure(text="Bật API")
             self.port_entry.configure(state="normal")
 
@@ -219,12 +234,32 @@ class LocalAPIDialog(tk.Toplevel):
             app_dir=str(core.APP_ROOT),
         )
 
+    def _build_mcp_http_config(self) -> dict:
+        mcp_url = self.mcp_http_url_var.get().strip() or f"http://{api_server.DEFAULT_HOST}:{api_server.DEFAULT_PORT}/mcp"
+        token = self.token_var.get().strip()
+        return {
+            "mcpServers": {
+                "duzkbrowser-http": {
+                    "type": "http",
+                    "url": mcp_url,
+                    "headers": {"Authorization": f"Bearer {token}"} if token else {},
+                }
+            }
+        }
+
     def _copy_mcp_config(self) -> None:
         payload = json.dumps(self._build_mcp_config(), ensure_ascii=False, indent=2)
         self.clipboard_clear()
         self.clipboard_append(payload)
         self.update_idletasks()
-        self.status_var.set("Đã sao chép cấu hình MCP (JSON) vào clipboard!")
+        self.status_var.set("Đã sao chép cấu hình MCP stdio (JSON) vào clipboard!")
+
+    def _copy_mcp_http_config(self) -> None:
+        payload = json.dumps(self._build_mcp_http_config(), ensure_ascii=False, indent=2)
+        self.clipboard_clear()
+        self.clipboard_append(payload)
+        self.update_idletasks()
+        self.status_var.set("Đã sao chép cấu hình MCP Streamable HTTP (JSON) vào clipboard!")
 
 
 
