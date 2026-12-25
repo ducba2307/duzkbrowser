@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import base64
 from contextlib import contextmanager, suppress
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import logging
 import os
@@ -36,9 +36,12 @@ import analytics_core
 import api_server
 import content_affiliate
 import creator_ops
+from duzk_engine import aria_snapshot as aria_snap
+from duzk_engine import session_tools
 import manager_core as core
 import warmup_presets
 import workflow_core
+import uuid
 
 # Never log to stdout; stdout is reserved strictly for MCP JSON-RPC frames.
 logger = logging.getLogger("cloak_mcp")
@@ -49,7 +52,32 @@ if not logger.handlers:
     logger.setLevel(logging.INFO)
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
-SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
+SUPPORTED_PROTOCOL_VERSIONS = ("2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+
+TOOL_REST_PARITY: tuple[tuple[str, str, str], ...] = (
+    ("health_check", "GET", "/api/v2/health"),
+    ("find_profiles", "GET", "/api/v2/profiles"),
+    ("get_profile_detail", "GET", "/api/v2/profiles/{id}"),
+    ("create_profile", "POST", "/api/v2/profiles"),
+    ("update_profile", "PATCH", "/api/v2/profiles/{id}"),
+    ("delete_profile", "DELETE", "/api/v2/profiles/{id}"),
+    ("clone_profile", "POST", "/api/v2/profiles/{id}/clone"),
+    ("scan_accounts", "POST", "/api/v2/profiles/scan-accounts"),
+    ("get_2fa_otp", "GET", "/api/v2/profiles/{id}/otp"),
+    ("list_proxies", "GET", "/api/v2/proxies"),
+    ("create_proxy", "POST", "/api/v2/proxies"),
+    ("test_proxy", "POST", "/api/v2/proxies/{id}/test"),
+    ("start_profile", "POST", "/api/v1/profiles/{id}/start"),
+    ("stop_profile", "POST", "/api/v1/profiles/{id}/stop"),
+    ("get_cookies", "GET", "/api/v1/profiles/{id}/cookies"),
+    ("set_cookies", "POST", "/api/v1/profiles/{id}/cookies"),
+    ("run_workflow", "POST", "/api/v2/profiles/{id}/workflow-sync"),
+    ("sync_profile_platforms", "POST", "/api/v2/profiles/sync-platforms"),
+    ("clean_profile_caches", "POST", "/api/v2/maintenance/clean-caches"),
+    ("get_channel_analytics", "GET", "/api/v2/analytics/summary"),
+    ("manage_campaigns", "GET", "/api/v2/campaigns"),
+    ("warmup_schedule", "GET", "/api/v2/warmup-schedule"),
+)
 
 
 def _safe_unprotect(value: str) -> str:
@@ -339,6 +367,8 @@ class StandaloneBrowserManager:
             with self._lock:
                 self._procs[pid] = {
                     "proc": proc,
+                    "pid": proc.pid,
+                    "creation_time": session_tools.get_process_creation_time(proc.pid),
                     "thread": None,
                     "stop_event": None,
                     "lock": profile_lock,
@@ -387,8 +417,15 @@ class StandaloneBrowserManager:
                 try:
                     proc.wait(timeout=timeout)
                 except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=2.0)
+                    killed = session_tools.kill_process_tree_verified(
+                        int(entry.get("pid") or proc.pid),
+                        expected_creation_time=entry.get("creation_time"),
+                        force=True,
+                    )
+                    if not killed and entry.get("creation_time") is None:
+                        proc.kill()
+                    with suppress(Exception):
+                        proc.wait(timeout=2.0)
             return True
         finally:
             if lock_obj is not None:
@@ -399,13 +436,19 @@ class StandaloneBrowserManager:
 class CdpPageController:
     """Direct Playwright CDP automation & LLM-friendly data extraction."""
 
+    def __init__(self) -> None:
+        self._refs: dict[tuple[str, int], dict[str, dict[str, Any]]] = {}
+
     _SNAPSHOT_JS = """(opts) => {
         const maxText = opts.maxText || 4000;
         const maxLinks = opts.maxLinks || 30;
         const maxInteractive = opts.maxInteractive || 45;
         const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
         const isVisible = (el) => {
-            if (!el) return false;
+            if (!el || el.nodeType !== 1) return false;
+            if (typeof el.checkVisibility === 'function') {
+                return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+            }
             const style = window.getComputedStyle(el);
             if (!style || style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0) return false;
             const r = el.getBoundingClientRect();
@@ -517,19 +560,21 @@ class CdpPageController:
         from playwright.sync_api import sync_playwright
 
         endpoint = self._endpoint_for(debug_port, ws_endpoint)
-        last_err: Exception | None = None
-        for attempt in range(max(1, int(retries))):
-            try:
-                with sync_playwright() as pw:
+        with sync_playwright() as pw:
+            browser = None
+            last_err: Exception | None = None
+            for attempt in range(max(1, int(retries))):
+                try:
                     browser = pw.chromium.connect_over_cdp(endpoint)
-                    yield browser
-                    return
-            except Exception as exc:
-                last_err = exc
-                if attempt + 1 < retries:
-                    time.sleep(0.35)
-        assert last_err is not None
-        raise last_err
+                    break
+                except Exception as exc:
+                    last_err = exc
+                    if attempt + 1 < retries:
+                        time.sleep(0.35)
+            if browser is None:
+                assert last_err is not None
+                raise last_err
+            yield browser
 
     def navigate(
         self,
@@ -573,7 +618,9 @@ class CdpPageController:
         include_interactive: bool = True,
         max_links: int = 30,
         max_interactive: int = 45,
+        include_aria: bool = True,
     ) -> dict[str, Any]:
+        endpoint = self._endpoint_for(debug_port, ws_endpoint)
         with self._cdp_browser(debug_port, ws_endpoint) as browser:
             page, pages = self._pick_page(browser, tab_index=tab_index)
             data = page.evaluate(
@@ -586,10 +633,189 @@ class CdpPageController:
                     "maxInteractive": int(max_interactive),
                 },
             )
+            tidx = pages.index(page) if page in pages else 0
+            aria_text = ""
+            refs: dict[str, dict[str, Any]] = {}
+            if include_aria:
+                raw_aria = ""
+                with suppress(Exception):
+                    root_loc = page.locator(":root")
+                    if hasattr(root_loc, "aria_snapshot"):
+                        raw_aria = str(root_loc.aria_snapshot() or "")
+                if raw_aria:
+                    aria_text, refs = aria_snap.annotate_aria_snapshot(raw_aria)
+                    self._refs[(endpoint, tidx)] = refs
             data["ok"] = True
-            data["tab_index"] = pages.index(page) if page in pages else 0
+            data["tab_index"] = tidx
             data["tabs_count"] = len(pages)
+            if aria_text:
+                data["aria_snapshot"] = aria_text
+                data["refs"] = refs
+                data["aria_refs_count"] = len(refs)
             return data
+
+    def _capture_aria_refs(self, page: Any, endpoint: str, tab_idx: int) -> dict[str, dict[str, Any]]:
+        raw_aria = ""
+        with suppress(Exception):
+            root_loc = page.locator(":root")
+            if hasattr(root_loc, "aria_snapshot"):
+                raw_aria = str(root_loc.aria_snapshot() or "")
+        if not raw_aria:
+            return dict(self._refs.get((endpoint, tab_idx)) or {})
+        _, refs = aria_snap.annotate_aria_snapshot(raw_aria)
+        self._refs[(endpoint, tab_idx)] = refs
+        return refs
+
+    def _resolve_ref_info(
+        self,
+        page: Any,
+        endpoint: str,
+        tab_idx: int,
+        ref: str,
+        *,
+        expected_role: str = "",
+        expected_accessible_name: str = "",
+    ) -> dict[str, Any]:
+        ref_key = str(ref or "").strip()
+        if not ref_key:
+            raise ValueError("Thiếu tham số ref (ví dụ 'e1').")
+        refs = self._refs.get((endpoint, tab_idx))
+        if not refs or ref_key not in refs:
+            refs = self._capture_aria_refs(page, endpoint, tab_idx)
+        info = (refs or {}).get(ref_key)
+        if not info:
+            raise KeyError(f"Không tìm thấy phần tử '{ref_key}' trong ARIA snapshot; hãy gọi browser_snapshot lại.")
+        if expected_role and str(info.get("role") or "").lower() != expected_role.strip().lower():
+            raise ValueError(
+                f"Ref {ref_key} có role='{info.get('role')}', không khớp expected_role='{expected_role}'."
+            )
+        if expected_accessible_name:
+            got_name = aria_snap.normalized_accessible_name(info.get("name"))
+            want_name = aria_snap.normalized_accessible_name(expected_accessible_name)
+            if want_name not in got_name:
+                raise ValueError(
+                    f"Ref {ref_key} có name='{info.get('name')}', không khớp expected_accessible_name='{expected_accessible_name}'."
+                )
+        return info
+
+    def click_ref(
+        self,
+        *,
+        debug_port: int | None,
+        ws_endpoint: str | None,
+        ref: str,
+        expected_role: str = "",
+        expected_accessible_name: str = "",
+        timeout_ms: int = 15000,
+        tab_index: int | None = None,
+    ) -> dict[str, Any]:
+        endpoint = self._endpoint_for(debug_port, ws_endpoint)
+        with self._cdp_browser(debug_port, ws_endpoint) as browser:
+            page, pages = self._pick_page(browser, tab_index=tab_index)
+            tidx = pages.index(page) if page in pages else 0
+            info = self._resolve_ref_info(
+                page,
+                endpoint,
+                tidx,
+                ref,
+                expected_role=expected_role,
+                expected_accessible_name=expected_accessible_name,
+            )
+            loc = aria_snap.resolve_ref_locator(page, info)
+            loc.click(timeout=int(timeout_ms))
+            return {"ok": True, "ref": ref, "role": info["role"], "name": info.get("name", ""), "url": page.url}
+
+    def type_ref(
+        self,
+        *,
+        debug_port: int | None,
+        ws_endpoint: str | None,
+        ref: str,
+        text: str,
+        clear_first: bool = True,
+        slate_mode: bool = True,
+        timeout_ms: int = 15000,
+        tab_index: int | None = None,
+    ) -> dict[str, Any]:
+        endpoint = self._endpoint_for(debug_port, ws_endpoint)
+        with self._cdp_browser(debug_port, ws_endpoint) as browser:
+            page, pages = self._pick_page(browser, tab_index=tab_index)
+            tidx = pages.index(page) if page in pages else 0
+            info = self._resolve_ref_info(page, endpoint, tidx, ref)
+            loc = aria_snap.resolve_ref_locator(page, info)
+            loc.click(timeout=int(timeout_ms))
+            used_slate = False
+            if slate_mode:
+                used_slate = creator_ops.fill_rich_editor_playwright(page, loc, text)
+            if not used_slate:
+                if clear_first:
+                    loc.fill(text, timeout=int(timeout_ms))
+                else:
+                    loc.type(text, delay=35, timeout=int(timeout_ms))
+            return {"ok": True, "ref": ref, "slate_mode": used_slate, "url": page.url}
+
+    def extract_schema(
+        self,
+        *,
+        debug_port: int | None,
+        ws_endpoint: str | None,
+        schema: dict[str, Any],
+        tab_index: int | None = None,
+    ) -> dict[str, Any]:
+        endpoint = self._endpoint_for(debug_port, ws_endpoint)
+        with self._cdp_browser(debug_port, ws_endpoint) as browser:
+            page, pages = self._pick_page(browser, tab_index=tab_index)
+            tidx = pages.index(page) if page in pages else 0
+            refs = self._capture_aria_refs(page, endpoint, tidx)
+            extracted = aria_snap.extract_deterministic(schema, refs)
+            return {
+                "ok": True,
+                "url": page.url,
+                "refs_count": len(refs),
+                "data": extracted,
+            }
+
+    def upload_file(
+        self,
+        *,
+        debug_port: int | None,
+        ws_endpoint: str | None,
+        file_paths: list[str],
+        selector: str = "",
+        ref: str = "",
+        timeout_ms: int = 15000,
+        tab_index: int | None = None,
+    ) -> dict[str, Any]:
+        files = [str(Path(p).resolve()) for p in (file_paths or []) if str(p or "").strip()]
+        if not files or any(not Path(p).is_file() for p in files):
+            raise FileNotFoundError("Không tìm thấy một hoặc nhiều file cần upload.")
+        endpoint = self._endpoint_for(debug_port, ws_endpoint)
+        with self._cdp_browser(debug_port, ws_endpoint) as browser:
+            page, pages = self._pick_page(browser, tab_index=tab_index)
+            tidx = pages.index(page) if page in pages else 0
+            if ref:
+                info = self._resolve_ref_info(page, endpoint, tidx, ref)
+                loc = aria_snap.resolve_ref_locator(page, info)
+            elif selector:
+                loc = page.locator(selector).first
+            else:
+                loc = page.locator("input[type='file']").first
+            loc.set_input_files(files if len(files) > 1 else files[0], timeout=int(timeout_ms))
+            return {"ok": True, "uploaded_count": len(files), "files": files, "url": page.url}
+
+    def wait_for_network_idle(
+        self,
+        *,
+        debug_port: int | None,
+        ws_endpoint: str | None,
+        timeout_ms: int = 10000,
+        idle_ms: int = 500,
+        tab_index: int | None = None,
+    ) -> dict[str, Any]:
+        with self._cdp_browser(debug_port, ws_endpoint) as browser:
+            page, _ = self._pick_page(browser, tab_index=tab_index)
+            res = aria_snap.wait_for_network_idle_page(page, timeout_ms=timeout_ms, idle_ms=idle_ms)
+            return {**res, "url": page.url}
 
     def eval_js(
         self,
@@ -742,6 +968,8 @@ class HybridBackend:
         self.browser_manager = browser_manager or StandaloneBrowserManager()
         self.cdp = cdp or CdpPageController()
         self.data_root = Path(data_root) if data_root else core.DATA_ROOT
+        self.downloads = session_tools.DownloadCaptureManager(self.data_root / "downloads")
+        self.page_leases = session_tools.PageLeaseTracker()
         self._opener = _no_proxy_opener()
 
     def _api_credentials(self) -> tuple[str, str]:
@@ -1267,6 +1495,118 @@ class HybridBackend:
         pid, port, ws = self._running_cdp_endpoint(profile_ref, auto_start=False)
         return {"profile_id": pid, **self.cdp.tabs(debug_port=port, ws_endpoint=ws, action=action, tab_index=tab_index, url=url)}
 
+    def browser_click_ref(
+        self,
+        profile_ref: str,
+        *,
+        ref: str,
+        expected_role: str = "",
+        expected_accessible_name: str = "",
+        timeout_ms: int = 15000,
+        tab_index: int | None = None,
+    ) -> dict[str, Any]:
+        pid, port, ws = self._running_cdp_endpoint(profile_ref, auto_start=False)
+        return {
+            "profile_id": pid,
+            **self.cdp.click_ref(
+                debug_port=port,
+                ws_endpoint=ws,
+                ref=ref,
+                expected_role=expected_role,
+                expected_accessible_name=expected_accessible_name,
+                timeout_ms=timeout_ms,
+                tab_index=tab_index,
+            ),
+        }
+
+    def browser_type_ref(
+        self,
+        profile_ref: str,
+        *,
+        ref: str,
+        text: str,
+        clear_first: bool = True,
+        slate_mode: bool = True,
+        timeout_ms: int = 15000,
+        tab_index: int | None = None,
+    ) -> dict[str, Any]:
+        pid, port, ws = self._running_cdp_endpoint(profile_ref, auto_start=False)
+        return {
+            "profile_id": pid,
+            **self.cdp.type_ref(
+                debug_port=port,
+                ws_endpoint=ws,
+                ref=ref,
+                text=text,
+                clear_first=clear_first,
+                slate_mode=slate_mode,
+                timeout_ms=timeout_ms,
+                tab_index=tab_index,
+            ),
+        }
+
+    def browser_extract_schema(
+        self,
+        profile_ref: str,
+        *,
+        schema: dict[str, Any],
+        tab_index: int | None = None,
+    ) -> dict[str, Any]:
+        pid, port, ws = self._running_cdp_endpoint(profile_ref, auto_start=False)
+        return {
+            "profile_id": pid,
+            **self.cdp.extract_schema(
+                debug_port=port,
+                ws_endpoint=ws,
+                schema=schema,
+                tab_index=tab_index,
+            ),
+        }
+
+    def browser_upload_file(
+        self,
+        profile_ref: str,
+        *,
+        file_paths: list[str],
+        selector: str = "",
+        ref: str = "",
+        timeout_ms: int = 15000,
+        tab_index: int | None = None,
+    ) -> dict[str, Any]:
+        pid, port, ws = self._running_cdp_endpoint(profile_ref, auto_start=False)
+        return {
+            "profile_id": pid,
+            **self.cdp.upload_file(
+                debug_port=port,
+                ws_endpoint=ws,
+                file_paths=file_paths,
+                selector=selector,
+                ref=ref,
+                timeout_ms=timeout_ms,
+                tab_index=tab_index,
+            ),
+        }
+
+    def browser_wait_for_network_idle(
+        self,
+        profile_ref: str,
+        *,
+        timeout_ms: int = 10000,
+        idle_ms: int = 500,
+        tab_index: int | None = None,
+    ) -> dict[str, Any]:
+        pid, port, ws = self._running_cdp_endpoint(profile_ref, auto_start=False)
+        return {
+            "profile_id": pid,
+            **self.cdp.wait_for_network_idle(
+                debug_port=port,
+                ws_endpoint=ws,
+                timeout_ms=timeout_ms,
+                idle_ms=idle_ms,
+                tab_index=tab_index,
+            ),
+        }
+
     def run_workflow(
         self,
         profile_ref: str,
@@ -1535,6 +1875,8 @@ class HybridBackend:
         *,
         auto_submit: bool = False,
         max_concurrent: int = 2,
+        min_interval_seconds: float = 0.0,
+        max_daily_posts: int = 0,
         auto_start: bool = True,
     ) -> dict[str, Any]:
         cstore = creator_ops.CampaignStore(self.data_root / "campaigns.json")
@@ -1559,6 +1901,8 @@ class HybridBackend:
             ledger=ledger,
             runner_fn=_runner,
             max_concurrent=max_concurrent,
+            min_interval_seconds=min_interval_seconds,
+            max_daily_posts=max_daily_posts,
         )
 
     def collect_channel_metrics(
@@ -1649,6 +1993,138 @@ class HybridBackend:
             profile_root=self.data_root / "profiles",
         )
 
+    def browser_macros(
+        self,
+        *,
+        action: str = "list",
+        macro: str = "",
+        query: str = "",
+        profile_ref: str = "",
+        tab_index: int | None = None,
+    ) -> dict[str, Any]:
+        act = str(action or "list").strip().lower()
+        if act == "list":
+            return {"ok": True, "macros": session_tools.get_supported_macros()}
+        expanded = session_tools.expand_macro(macro, query)
+        if not expanded:
+            raise ValueError(
+                f"Unknown macro {macro!r}. Supported: {', '.join(session_tools.get_supported_macros())}"
+            )
+        if act == "expand":
+            return {"ok": True, "macro": macro, "query": query, "url": expanded}
+        if act == "navigate":
+            if not profile_ref:
+                raise ValueError("profile is required when action='navigate'")
+            return {"ok": True, "macro": macro, "url": expanded, **self.browser_navigate(profile_ref, url=expanded, tab_index=tab_index)}
+        raise ValueError("action không hợp lệ. Hỗ trợ: list, expand, navigate")
+
+    def browser_downloads(
+        self,
+        profile_ref: str = "",
+        *,
+        action: str = "list",
+        blob_url: str = "",
+        filename: str = "",
+        tab_index: int | None = None,
+    ) -> dict[str, Any]:
+        act = str(action or "list").strip().lower()
+        pid = self.resolve_profile_id(profile_ref) if profile_ref else ""
+        if act == "list":
+            items = self.downloads.list_downloads(profile_id=pid)
+            return {"ok": True, "count": len(items), "downloads": items}
+        if act == "cleanup":
+            removed = self.downloads.cleanup_expired(profile_id=pid)
+            return {"ok": True, "removed": removed}
+        if act == "attach":
+            if not pid:
+                raise ValueError("profile is required for action='attach'")
+            _, port, ws = self._running_cdp_endpoint(pid, auto_start=False)
+            with self.cdp._cdp_browser(port, ws) as browser:
+                page, _ = self.cdp._pick_page(browser, tab_index=tab_index)
+                attached = self.downloads.attach_to_page(page, pid)
+                return {"ok": True, "profile_id": pid, "attached": attached}
+        if act == "fetch_blob":
+            if not pid or not blob_url:
+                raise ValueError("profile and blob_url are required for action='fetch_blob'")
+            _, port, ws = self._running_cdp_endpoint(pid, auto_start=False)
+            with self.cdp._cdp_browser(port, ws) as browser:
+                page, _ = self.cdp._pick_page(browser, tab_index=tab_index)
+                blob_res = page.evaluate(
+                    session_tools.DECODE_BLOB_JS,
+                    {"url": str(blob_url), "maxBytes": self.downloads.max_bytes},
+                )
+                raw = base64.b64decode(str((blob_res or {}).get("dataBase64") or ""))
+                mime = str((blob_res or {}).get("mimeType") or "")
+                fname = filename or f"blob_{uuid.uuid4().hex[:8]}.bin"
+                rec = self.downloads.register_bytes(pid, fname, raw, source_url=blob_url, mime_type=mime)
+                return {"ok": True, "download": rec}
+        raise ValueError("action không hợp lệ. Hỗ trợ: list, cleanup, attach, fetch_blob")
+
+    def build_sticky_proxy(
+        self,
+        *,
+        provider: str = "generic",
+        host: str,
+        port: int,
+        base_username: str,
+        password: str,
+        protocol: str = "http",
+        country: str = "",
+        state: str = "",
+        city: str = "",
+        session_id: str = "",
+        session_duration_minutes: int | None = None,
+        save_to_proxy_store: bool = False,
+        name: str = "",
+    ) -> dict[str, Any]:
+        built = session_tools.build_sticky_proxy(
+            provider=provider,
+            host=host,
+            port=port,
+            base_username=base_username,
+            password=password,
+            protocol=protocol,
+            country=country,
+            state=state,
+            city=city,
+            session_id=session_id,
+            session_duration_minutes=session_duration_minutes,
+        )
+        if save_to_proxy_store:
+            created = self.create_proxy(
+                name=name or f"{built['provider']}-{built['country'] or 'sticky'}-{built['session_id'][:6]}",
+                proxy_server=built["server"],
+                proxy_username=built["username"],
+                proxy_password=built["password"],
+            )
+            built["saved_proxy"] = created
+        return built
+
+    def media_intake_ytdlp(
+        self,
+        *,
+        url: str,
+        profile_ref: str = "",
+        proxy_url: str = "",
+        max_filesize_mb: int = 120,
+    ) -> dict[str, Any]:
+        eff_proxy = str(proxy_url or "").strip()
+        if not eff_proxy and profile_ref:
+            pid = self.resolve_profile_id(profile_ref)
+            detail = self.get_profile_detail(pid)
+            prof = detail.get("profile") or {}
+            pstore = self._proxy_store_factory()
+            p_item = pstore.get(prof.get("proxy_id", "")) if prof.get("proxy_id") else None
+            resolved = self.browser_manager._resolve_proxy(prof, p_item)
+            if resolved:
+                eff_proxy = resolved
+        return session_tools.download_media_ytdlp(
+            url,
+            output_dir=self.data_root / "media_intake",
+            proxy_url=eff_proxy,
+            max_filesize_mb=max_filesize_mb,
+        )
+
 
 # ---- MCP Tool & Resource Schema Definitions ----
 
@@ -1691,6 +2167,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "properties": {
                     "profile": {"type": "string", "description": "Optional single profile ID/name/account; omit to scan all profiles offline."},
                     "deep_cdp": {"type": "boolean", "default": False, "description": "Probe live cookies via CDP for a specific profile."},
+                    "async_task": {"type": "boolean", "default": False, "description": "Run in background and return an MCP task handle for polling via get_async_task."},
                 },
             },
         },
@@ -1853,7 +2330,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
         },
         {
             "name": "browser_snapshot",
-            "description": "Extract a token-efficient structured snapshot of the active page (URL, title, visible text, links, and visible interactive selectors).",
+            "description": "Extract a token-efficient ARIA [eN] snapshot + visible interactive selectors/refs of the active page (supports browser_click_ref, browser_type_ref, and browser_extract_schema).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1863,6 +2340,82 @@ def _tool_definitions() -> list[dict[str, Any]]:
                     "include_links": {"type": "boolean", "default": True},
                     "include_interactive": {"type": "boolean", "default": True},
                     "auto_start": {"type": "boolean", "default": False},
+                },
+                "required": ["profile"],
+            },
+        },
+        {
+            "name": "browser_click_ref",
+            "description": "Click an element by ARIA [eN] ref from the latest browser_snapshot with stale-ref role/name guards.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": {"type": "string"},
+                    "ref": {"type": "string", "description": "Element reference ID from browser_snapshot (e.g. e1)."},
+                    "expected_role": {"type": "string", "description": "Optional ARIA role guard to reject stale refs."},
+                    "expected_accessible_name": {"type": "string", "description": "Optional accessible name substring guard."},
+                    "timeout_ms": {"type": "integer", "default": 15000},
+                    "tab_index": {"type": "integer"},
+                },
+                "required": ["profile", "ref"],
+            },
+        },
+        {
+            "name": "browser_type_ref",
+            "description": "Focus and type into an ARIA [eN] ref element (uses Slate/Draft.js execCommand mode for social rich editors, with clean fallback).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": {"type": "string"},
+                    "ref": {"type": "string"},
+                    "text": {"type": "string"},
+                    "clear_first": {"type": "boolean", "default": True},
+                    "slate_mode": {"type": "boolean", "default": True},
+                    "timeout_ms": {"type": "integer", "default": 15000},
+                    "tab_index": {"type": "integer"},
+                },
+                "required": ["profile", "ref", "text"],
+            },
+        },
+        {
+            "name": "browser_extract_schema",
+            "description": "Zero-LLM-hop deterministic JSON extraction over current ARIA refs using JSON Schema x-ref role/name bindings.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": {"type": "string"},
+                    "schema": {"type": "object", "description": "JSON Schema object whose properties specify x-ref: {role, name, name_contains}."},
+                    "tab_index": {"type": "integer"},
+                },
+                "required": ["profile", "schema"],
+            },
+        },
+        {
+            "name": "browser_upload_file",
+            "description": "Upload local image/video files into a file input targeted by ARIA ref, CSS selector, or default input[type=file].",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": {"type": "string"},
+                    "file_paths": {"type": "array", "items": {"type": "string"}},
+                    "selector": {"type": "string"},
+                    "ref": {"type": "string"},
+                    "timeout_ms": {"type": "integer", "default": 15000},
+                    "tab_index": {"type": "integer"},
+                },
+                "required": ["profile", "file_paths"],
+            },
+        },
+        {
+            "name": "browser_wait_for_network_idle",
+            "description": "Wait until page network activity settles using in-page ResourceTiming quiet-window heuristics.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": {"type": "string"},
+                    "timeout_ms": {"type": "integer", "default": 10000},
+                    "idle_ms": {"type": "integer", "default": 500},
+                    "tab_index": {"type": "integer"},
                 },
                 "required": ["profile"],
             },
@@ -2068,14 +2621,17 @@ def _tool_definitions() -> list[dict[str, Any]]:
         },
         {
             "name": "run_campaign",
-            "description": "Execute a saved seeding/affiliate campaign automatically over CDP with anti-duplicate ledger tracking, bounded concurrency, and jitter.",
+            "description": "Execute a saved seeding/affiliate campaign automatically over CDP with anti-duplicate ledger tracking, rate limiting, bounded concurrency, and jitter.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "campaign_id": {"type": "string", "description": "ID of the saved campaign in CampaignStore."},
                     "auto_submit": {"type": "boolean", "default": False, "description": "Automatically press Enter / click submit after filling comments."},
                     "max_concurrent": {"type": "integer", "default": 2, "description": "Maximum concurrent profiles (1-4)."},
+                    "min_interval_seconds": {"type": "number", "default": 0, "description": "Minimum cross-run cooldown seconds per profile."},
+                    "max_daily_posts": {"type": "integer", "default": 0, "description": "Maximum successful actions per profile per day (0 = unlimited)."},
                     "auto_start": {"type": "boolean", "default": True, "description": "Auto-launch stopped profiles before executing tasks."},
+                    "async_task": {"type": "boolean", "default": False, "description": "Run asynchronously and return a task handle for get_async_task."},
                 },
                 "required": ["campaign_id"],
             },
@@ -2093,6 +2649,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                         "default": "TikTok Studio",
                     },
                     "auto_start": {"type": "boolean", "default": True},
+                    "async_task": {"type": "boolean", "default": False},
                 },
                 "required": ["profile"],
             },
@@ -2123,19 +2680,394 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 },
             },
         },
+        {
+            "name": "get_async_task",
+            "description": "Inspect status or retrieve completion result of a background MCP task started via async_task=true or params.task.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string"},
+                    "wait": {"type": "boolean", "default": False},
+                    "wait_timeout_sec": {"type": "number", "default": 5.0},
+                },
+                "required": ["task_id"],
+            },
+        },
+        {
+            "name": "browser_macros",
+            "description": "Expand or execute platform search URL macros (@tiktok_search, @youtube_search, @fb_search, @shopee_search, etc.) on a profile tab.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "expand", "navigate"], "default": "list"},
+                    "macro": {"type": "string", "description": "e.g. @tiktok_search, @youtube_search, @fb_search, @shopee_search."},
+                    "query": {"type": "string"},
+                    "profile": {"type": "string"},
+                    "tab_index": {"type": "integer"},
+                },
+            },
+        },
+        {
+            "name": "browser_downloads",
+            "description": "Manage SHA-256 captured downloads and blob: resource capture (action: list, cleanup, attach, fetch_blob).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "cleanup", "attach", "fetch_blob"], "default": "list"},
+                    "profile": {"type": "string"},
+                    "blob_url": {"type": "string"},
+                    "filename": {"type": "string"},
+                    "tab_index": {"type": "integer"},
+                },
+            },
+        },
+        {
+            "name": "build_sticky_proxy",
+            "description": "Build a provider-formatted sticky backconnect residential proxy URL (decodo, oxylabs, brightdata, generic) and optionally save to ProxyStore.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "provider": {"type": "string", "enum": ["decodo", "oxylabs", "brightdata", "generic"], "default": "generic"},
+                    "host": {"type": "string"},
+                    "port": {"type": "integer"},
+                    "base_username": {"type": "string"},
+                    "password": {"type": "string"},
+                    "protocol": {"type": "string", "default": "http"},
+                    "country": {"type": "string"},
+                    "state": {"type": "string"},
+                    "city": {"type": "string"},
+                    "session_id": {"type": "string"},
+                    "session_duration_minutes": {"type": "integer"},
+                    "save_to_proxy_store": {"type": "boolean", "default": False},
+                    "name": {"type": "string"},
+                },
+                "required": ["host", "port", "base_username", "password"],
+            },
+        },
+        {
+            "name": "media_intake_ytdlp",
+            "description": "Optionally download a social video/audio asset via yt-dlp routed through a profile proxy into data/media_intake for publishing pipelines.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "profile": {"type": "string", "description": "Optional profile whose assigned proxy routes the download."},
+                    "proxy_url": {"type": "string"},
+                    "max_filesize_mb": {"type": "integer", "default": 120},
+                },
+                "required": ["url"],
+            },
+        },
     ]
 
 
-class McpStdioServer:
-    """Spec-compliant JSON-RPC 2.0 MCP server over stdio."""
+_TOOL_OUTPUT_SCHEMAS: dict[str, dict[str, Any]] = {
+    "health_check": {
+        "type": "object",
+        "properties": {
+            "ok": {"type": "boolean"},
+            "mode": {"type": "string"},
+            "app_version": {"type": "string"},
+            "total_profiles": {"type": "integer"},
+            "running_profiles": {"type": "integer"},
+            "browser_ready": {"type": "boolean"},
+        },
+        "required": ["ok", "mode"],
+    },
+    "find_profiles": {
+        "type": "object",
+        "properties": {
+            "ok": {"type": "boolean"},
+            "mode": {"type": "string"},
+            "count": {"type": "integer"},
+            "total": {"type": "integer"},
+            "profiles": {"type": "array", "items": {"type": "object"}},
+        },
+        "required": ["ok", "count", "profiles"],
+    },
+    "check_account_health": {
+        "type": "object",
+        "properties": {
+            "ok": {"type": "boolean"},
+            "profile_id": {"type": "string"},
+            "status": {"type": "string"},
+            "health": {"type": "object"},
+        },
+        "required": ["ok", "profile_id"],
+    },
+    "get_channel_analytics": {
+        "type": "object",
+        "properties": {
+            "ok": {"type": "boolean"},
+            "count": {"type": "integer"},
+        },
+        "required": ["ok"],
+    },
+    "run_campaign": {
+        "type": "object",
+        "properties": {
+            "ok": {"type": "boolean"},
+            "campaign_id": {"type": "string"},
+            "total": {"type": "integer"},
+            "ok_count": {"type": "integer"},
+            "failed_count": {"type": "integer"},
+            "skipped_count": {"type": "integer"},
+        },
+        "required": ["ok"],
+    },
+    "browser_snapshot": {
+        "type": "object",
+        "properties": {
+            "ok": {"type": "boolean"},
+            "profile_id": {"type": "string"},
+            "url": {"type": "string"},
+            "title": {"type": "string"},
+            "aria_snapshot": {"type": "string"},
+            "refs": {"type": "object"},
+        },
+        "required": ["ok", "url"],
+    },
+    "browser_extract_schema": {
+        "type": "object",
+        "properties": {
+            "ok": {"type": "boolean"},
+            "url": {"type": "string"},
+            "refs_count": {"type": "integer"},
+            "data": {"type": "object"},
+        },
+        "required": ["ok", "data"],
+    },
+    "get_async_task": {
+        "type": "object",
+        "properties": {
+            "ok": {"type": "boolean"},
+            "task": {"type": "object"},
+            "result": {"type": "object"},
+        },
+        "required": ["ok", "task"],
+    },
+    "browser_macros": {
+        "type": "object",
+        "properties": {"ok": {"type": "boolean"}, "url": {"type": "string"}, "macros": {"type": "array", "items": {"type": "string"}}},
+        "required": ["ok"],
+    },
+    "browser_downloads": {
+        "type": "object",
+        "properties": {"ok": {"type": "boolean"}, "count": {"type": "integer"}},
+        "required": ["ok"],
+    },
+    "build_sticky_proxy": {
+        "type": "object",
+        "properties": {"ok": {"type": "boolean"}, "provider": {"type": "string"}, "session_id": {"type": "string"}, "server": {"type": "string"}},
+        "required": ["ok", "provider", "session_id"],
+    },
+    "media_intake_ytdlp": {
+        "type": "object",
+        "properties": {"ok": {"type": "boolean"}, "path": {"type": "string"}, "sha256": {"type": "string"}},
+        "required": ["ok"],
+    },
+}
 
-    def __init__(self, backend: HybridBackend | None = None) -> None:
+
+class McpTaskStore:
+    """In-memory store for MCP 2025-11-25/2026 async background tool tasks."""
+
+    def __init__(self, *, max_tasks: int = 200, default_ttl_ms: int = 3_600_000) -> None:
+        self._lock = threading.RLock()
+        self._tasks: dict[str, dict[str, Any]] = {}
+        self._events: dict[str, threading.Event] = {}
+        self._max_tasks = max(20, int(max_tasks))
+        self._default_ttl_ms = max(60_000, int(default_ttl_ms))
+
+    @staticmethod
+    def _now_iso() -> str:
+        return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    @staticmethod
+    def _public_view(entry: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "taskId": entry["taskId"],
+            "status": entry["status"],
+            "statusMessage": entry.get("statusMessage", ""),
+            "createdAt": entry["createdAt"],
+            "lastUpdatedAt": entry["lastUpdatedAt"],
+            "ttl": entry["ttl"],
+            "pollInterval": entry["pollInterval"],
+        }
+
+    def _evict_if_needed_locked(self) -> None:
+        if len(self._tasks) < self._max_tasks:
+            return
+        terminal = sorted(
+            ((tid, item) for tid, item in self._tasks.items() if item["status"] != "working"),
+            key=lambda kv: kv[1].get("lastUpdatedAt", ""),
+        )
+        for tid, _ in terminal[: max(1, len(self._tasks) - self._max_tasks + 1)]:
+            self._tasks.pop(tid, None)
+            self._events.pop(tid, None)
+
+    def create_and_start(
+        self,
+        fn: Any,
+        *,
+        tool_name: str = "",
+        ttl_ms: int | None = None,
+    ) -> dict[str, Any]:
+        task_id = f"task_{uuid.uuid4().hex[:16]}"
+        now = self._now_iso()
+        ttl = max(5_000, int(ttl_ms)) if ttl_ms else self._default_ttl_ms
+        evt = threading.Event()
+        entry: dict[str, Any] = {
+            "taskId": task_id,
+            "toolName": str(tool_name or ""),
+            "status": "working",
+            "statusMessage": f"Running {tool_name}" if tool_name else "Working",
+            "createdAt": now,
+            "lastUpdatedAt": now,
+            "ttl": ttl,
+            "pollInterval": 1000,
+            "result": None,
+        }
+        with self._lock:
+            self._evict_if_needed_locked()
+            self._tasks[task_id] = entry
+            self._events[task_id] = evt
+
+        def _worker() -> None:
+            try:
+                res = fn()
+                with self._lock:
+                    cur = self._tasks.get(task_id)
+                    if cur and cur["status"] != "cancelled":
+                        is_err = isinstance(res, dict) and bool(res.get("isError"))
+                        cur["status"] = "failed" if is_err else "completed"
+                        cur["statusMessage"] = "Failed" if is_err else "Completed"
+                        cur["result"] = res
+                        cur["lastUpdatedAt"] = self._now_iso()
+            except Exception as exc:
+                with self._lock:
+                    cur = self._tasks.get(task_id)
+                    if cur and cur["status"] != "cancelled":
+                        cur["status"] = "failed"
+                        cur["statusMessage"] = str(exc) or exc.__class__.__name__
+                        cur["result"] = {
+                            "content": [{"type": "text", "text": f"Task error ({tool_name}): {exc}"}],
+                            "isError": True,
+                        }
+                        cur["lastUpdatedAt"] = self._now_iso()
+            finally:
+                evt.set()
+
+        t = threading.Thread(target=_worker, name=f"McpTask-{task_id[:12]}", daemon=True)
+        t.start()
+        return self._public_view(entry)
+
+    def get_task(self, task_id: str) -> dict[str, Any]:
+        with self._lock:
+            entry = self._tasks.get(str(task_id or "").strip())
+            if not entry:
+                raise KeyError(f"Unknown taskId: {task_id}")
+            return self._public_view(entry)
+
+    def get_task_result(self, task_id: str, *, wait_timeout_sec: float = 5.0) -> dict[str, Any]:
+        clean_id = str(task_id or "").strip()
+        with self._lock:
+            entry = self._tasks.get(clean_id)
+            evt = self._events.get(clean_id)
+            if not entry:
+                raise KeyError(f"Unknown taskId: {task_id}")
+        if evt is not None and entry["status"] == "working" and wait_timeout_sec > 0:
+            evt.wait(timeout=min(float(wait_timeout_sec), 30.0))
+        with self._lock:
+            cur = self._tasks.get(clean_id)
+            if not cur:
+                raise KeyError(f"Unknown taskId: {task_id}")
+            if cur["status"] == "cancelled":
+                return {
+                    "content": [{"type": "text", "text": "Task was cancelled."}],
+                    "isError": True,
+                    "_meta": {"io.modelcontextprotocol/related-task": {"taskId": clean_id}},
+                }
+            if cur["status"] == "working":
+                raise RuntimeError(f"Task '{clean_id}' is still working.")
+            res = dict(cur.get("result") or {"content": [], "isError": False})
+            meta = dict(res.get("_meta") or {})
+            meta["io.modelcontextprotocol/related-task"] = {"taskId": clean_id}
+            res["_meta"] = meta
+            return res
+
+    def peek_task_state(self, task_id: str, *, wait_timeout_sec: float = 0.0) -> dict[str, Any]:
+        """Return task metadata plus completion result if available."""
+        clean_id = str(task_id or "").strip()
+        with self._lock:
+            entry = self._tasks.get(clean_id)
+            evt = self._events.get(clean_id)
+            if not entry:
+                raise KeyError(f"Unknown taskId: {task_id}")
+        if evt is not None and wait_timeout_sec > 0 and entry["status"] == "working":
+            evt.wait(timeout=min(float(wait_timeout_sec), 30.0))
+        with self._lock:
+            cur = self._tasks[clean_id]
+            return {
+                "ok": True,
+                "task": self._public_view(cur),
+                "result": cur.get("result"),
+            }
+
+    def list_tasks(self, *, limit: int = 50) -> dict[str, Any]:
+        with self._lock:
+            ordered = sorted(
+                self._tasks.values(),
+                key=lambda item: item.get("createdAt", ""),
+                reverse=True,
+            )[: max(1, int(limit))]
+            return {"tasks": [self._public_view(item) for item in ordered]}
+
+    def cancel_task(self, task_id: str) -> dict[str, Any]:
+        clean_id = str(task_id or "").strip()
+        with self._lock:
+            entry = self._tasks.get(clean_id)
+            evt = self._events.get(clean_id)
+            if not entry:
+                raise KeyError(f"Unknown taskId: {task_id}")
+            if entry["status"] == "working":
+                entry["status"] = "cancelled"
+                entry["statusMessage"] = "Cancelled by caller"
+                entry["lastUpdatedAt"] = self._now_iso()
+            if evt is not None:
+                evt.set()
+            return self._public_view(entry)
+
+
+class McpStdioServer:
+    """Spec-compliant JSON-RPC 2.0 MCP server over stdio & Streamable HTTP."""
+
+    def __init__(self, backend: HybridBackend | None = None, task_store: McpTaskStore | None = None) -> None:
         self.backend = backend or HybridBackend()
-        self._tools = _tool_definitions()
+        self.tasks = task_store or McpTaskStore()
+        raw_tools = _tool_definitions()
+        for tool in raw_tools:
+            schema = _TOOL_OUTPUT_SCHEMAS.get(tool.get("name", ""))
+            if schema is not None:
+                tool["outputSchema"] = schema
+        self._tools = raw_tools
 
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         b = self.backend
         a = dict(args or {})
+
+        if name in ("run_campaign", "scan_accounts", "collect_channel_metrics") and bool(a.get("async_task", False)):
+            sync_args = {k: v for k, v in a.items() if k != "async_task"}
+            task_info = self.tasks.create_and_start(
+                lambda: self._call_tool(name, sync_args),
+                tool_name=name,
+            )
+            payload = {"ok": True, "async_task": True, "task": task_info}
+            return {
+                "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}],
+                "structuredContent": payload,
+                "isError": False,
+            }
 
         if name == "health_check":
             data = b.health_check()
@@ -2239,6 +3171,47 @@ class McpStdioServer:
                 tab_index=a.get("tab_index"),
                 url=str(a.get("url") or ""),
             )
+        elif name == "browser_click_ref":
+            data = b.browser_click_ref(
+                str(a["profile"]),
+                ref=str(a["ref"]),
+                expected_role=str(a.get("expected_role") or ""),
+                expected_accessible_name=str(a.get("expected_accessible_name") or ""),
+                timeout_ms=int(a.get("timeout_ms") or 15000),
+                tab_index=a.get("tab_index"),
+            )
+        elif name == "browser_type_ref":
+            data = b.browser_type_ref(
+                str(a["profile"]),
+                ref=str(a["ref"]),
+                text=str(a["text"]),
+                clear_first=bool(a.get("clear_first", True)),
+                slate_mode=bool(a.get("slate_mode", True)),
+                timeout_ms=int(a.get("timeout_ms") or 15000),
+                tab_index=a.get("tab_index"),
+            )
+        elif name == "browser_extract_schema":
+            data = b.browser_extract_schema(
+                str(a["profile"]),
+                schema=dict(a.get("schema") or {}),
+                tab_index=a.get("tab_index"),
+            )
+        elif name == "browser_upload_file":
+            data = b.browser_upload_file(
+                str(a["profile"]),
+                file_paths=list(a.get("file_paths") or []),
+                selector=str(a.get("selector") or ""),
+                ref=str(a.get("ref") or ""),
+                timeout_ms=int(a.get("timeout_ms") or 15000),
+                tab_index=a.get("tab_index"),
+            )
+        elif name == "browser_wait_for_network_idle":
+            data = b.browser_wait_for_network_idle(
+                str(a["profile"]),
+                timeout_ms=int(a.get("timeout_ms") or 10000),
+                idle_ms=int(a.get("idle_ms") or 500),
+                tab_index=a.get("tab_index"),
+            )
         elif name == "run_workflow":
             data = b.run_workflow(
                 str(a["profile"]),
@@ -2322,6 +3295,8 @@ class McpStdioServer:
                 str(a["campaign_id"]),
                 auto_submit=bool(a.get("auto_submit", False)),
                 max_concurrent=int(a.get("max_concurrent") or 2),
+                min_interval_seconds=float(a.get("min_interval_seconds") or 0.0),
+                max_daily_posts=int(a.get("max_daily_posts") or 0),
                 auto_start=bool(a.get("auto_start", True)),
             )
         elif name == "collect_channel_metrics":
@@ -2344,13 +3319,58 @@ class McpStdioServer:
                 profile_ref=str(a.get("profile") or ""),
                 dry_run=bool(a.get("dry_run", False)),
             )
+        elif name == "get_async_task":
+            wait_sec = float(a.get("wait_timeout_sec") or 5.0) if bool(a.get("wait", False)) else 0.0
+            data = self.tasks.peek_task_state(str(a["task_id"]), wait_timeout_sec=wait_sec)
+        elif name == "browser_macros":
+            data = b.browser_macros(
+                action=str(a.get("action") or "list"),
+                macro=str(a.get("macro") or ""),
+                query=str(a.get("query") or ""),
+                profile_ref=str(a.get("profile") or ""),
+                tab_index=a.get("tab_index"),
+            )
+        elif name == "browser_downloads":
+            data = b.browser_downloads(
+                str(a.get("profile") or ""),
+                action=str(a.get("action") or "list"),
+                blob_url=str(a.get("blob_url") or ""),
+                filename=str(a.get("filename") or ""),
+                tab_index=a.get("tab_index"),
+            )
+        elif name == "build_sticky_proxy":
+            data = b.build_sticky_proxy(
+                provider=str(a.get("provider") or "generic"),
+                host=str(a["host"]),
+                port=int(a["port"]),
+                base_username=str(a["base_username"]),
+                password=str(a["password"]),
+                protocol=str(a.get("protocol") or "http"),
+                country=str(a.get("country") or ""),
+                state=str(a.get("state") or ""),
+                city=str(a.get("city") or ""),
+                session_id=str(a.get("session_id") or ""),
+                session_duration_minutes=int(a["session_duration_minutes"]) if a.get("session_duration_minutes") else None,
+                save_to_proxy_store=bool(a.get("save_to_proxy_store", False)),
+                name=str(a.get("name") or ""),
+            )
+        elif name == "media_intake_ytdlp":
+            data = b.media_intake_ytdlp(
+                url=str(a["url"]),
+                profile_ref=str(a.get("profile") or ""),
+                proxy_url=str(a.get("proxy_url") or ""),
+                max_filesize_mb=int(a.get("max_filesize_mb") or 120),
+            )
         else:
             raise ValueError(f"Unknown tool: {name}")
 
-        return {
+        out: dict[str, Any] = {
             "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False, indent=2)}],
             "isError": False,
         }
+        if name in _TOOL_OUTPUT_SCHEMAS and isinstance(data, dict):
+            out["structuredContent"] = data
+        return out
 
     def _read_resource(self, uri: str) -> dict[str, Any]:
         if uri == "cloak://profiles":
@@ -2396,6 +3416,11 @@ class McpStdioServer:
                         "tools": {"listChanged": False},
                         "resources": {"subscribe": False, "listChanged": False},
                         "prompts": {"listChanged": False},
+                        "tasks": {
+                            "list": {},
+                            "cancel": {},
+                            "requests": {"tools": {"call": {}}},
+                        },
                     },
                     "serverInfo": {
                         "name": "duzkbrowser-manager",
@@ -2409,13 +3434,35 @@ class McpStdioServer:
             elif method == "tools/call":
                 tname = str(params.get("name") or "")
                 targs = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
-                try:
-                    result = self._call_tool(tname, targs)
-                except Exception as exc:
-                    result = {
-                        "content": [{"type": "text", "text": f"Error ({tname}): {exc}"}],
-                        "isError": True,
-                    }
+                task_param = params.get("task")
+                if isinstance(task_param, dict):
+                    ttl_raw = task_param.get("ttl")
+                    ttl_ms = int(ttl_raw) if isinstance(ttl_raw, (int, float)) else None
+                    task_info = self.tasks.create_and_start(
+                        lambda: self._call_tool(tname, targs),
+                        tool_name=tname,
+                        ttl_ms=ttl_ms,
+                    )
+                    result = {"task": task_info}
+                else:
+                    try:
+                        result = self._call_tool(tname, targs)
+                    except Exception as exc:
+                        result = {
+                            "content": [{"type": "text", "text": f"Error ({tname}): {exc}"}],
+                            "isError": True,
+                        }
+            elif method == "tasks/get":
+                result = self.tasks.get_task(str(params.get("taskId") or ""))
+            elif method == "tasks/result":
+                result = self.tasks.get_task_result(
+                    str(params.get("taskId") or ""),
+                    wait_timeout_sec=float(params.get("waitTimeoutSec") or 5.0),
+                )
+            elif method == "tasks/list":
+                result = self.tasks.list_tasks(limit=int(params.get("limit") or 50))
+            elif method == "tasks/cancel":
+                result = self.tasks.cancel_task(str(params.get("taskId") or ""))
             elif method == "resources/list":
                 result = {
                     "resources": [

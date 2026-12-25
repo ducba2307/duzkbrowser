@@ -34,6 +34,15 @@ SUPPORTED_ACTIONS = (
     "random_wait",
     "random_scroll",
     "random_goto",
+    # Wave 3 actions
+    "select_option",
+    "upload_file",
+    "wait_for_network_idle",
+    "switch_tab",
+    "extract_schema",
+    "assert_health",
+    "if_url_contains",
+    "retry",
 )
 
 _VAR_PATTERN = re.compile(r"\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}")
@@ -219,6 +228,106 @@ def validate_workflow_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]
                 "action": "random_goto",
                 "urls": cleaned_urls,
             }
+        elif action == "select_option":
+            selector = _require_non_empty_str(raw_step, "selector", action, idx)
+            step_out = {"action": "select_option", "selector": selector}
+            if raw_step.get("value") is not None and str(raw_step.get("value")).strip() != "":
+                step_out["value"] = str(raw_step["value"])
+            elif raw_step.get("label") is not None and str(raw_step.get("label")).strip() != "":
+                step_out["label"] = str(raw_step["label"])
+            elif raw_step.get("index") is not None and not isinstance(raw_step.get("index"), bool):
+                idx_val = _require_number(raw_step, "index", action, idx, non_negative=True)
+                step_out["index"] = int(idx_val)
+            else:
+                raise ValueError(f"Step {idx} (select_option): require 'value', 'label', or 'index'")
+        elif action == "upload_file":
+            selector = str(raw_step.get("selector") or "input[type='file']").strip()
+            raw_files = raw_step.get("file_paths")
+            if raw_files is None and raw_step.get("file_path") is not None:
+                raw_files = [raw_step.get("file_path")]
+            if isinstance(raw_files, str):
+                raw_files = [raw_files]
+            if not isinstance(raw_files, list) or not raw_files:
+                raise ValueError(f"Step {idx} (upload_file): 'file_paths' must be a non-empty list")
+            cleaned_files = [str(f).strip() for f in raw_files if str(f or "").strip()]
+            if not cleaned_files:
+                raise ValueError(f"Step {idx} (upload_file): 'file_paths' must not be empty")
+            step_out = {
+                "action": "upload_file",
+                "selector": selector or "input[type='file']",
+                "file_paths": cleaned_files,
+            }
+        elif action == "wait_for_network_idle":
+            step_out = {"action": "wait_for_network_idle"}
+            t_ms = 10_000
+            if raw_step.get("timeout_ms") not in (None, ""):
+                t_ms = int(_require_number(raw_step, "timeout_ms", action, idx, non_negative=True))
+            i_ms = 500
+            if raw_step.get("idle_ms") not in (None, ""):
+                i_ms = max(50, int(_require_number(raw_step, "idle_ms", action, idx, non_negative=True)))
+            step_out["timeout_ms"] = t_ms
+            step_out["idle_ms"] = i_ms
+        elif action == "switch_tab":
+            step_out = {"action": "switch_tab"}
+            has_target = False
+            if raw_step.get("tab_index") not in (None, ""):
+                t_idx = int(_require_number(raw_step, "tab_index", action, idx, non_negative=True))
+                step_out["tab_index"] = t_idx
+                has_target = True
+            url_sub = str(raw_step.get("url_contains") or "").strip()
+            if url_sub:
+                step_out["url_contains"] = url_sub
+                has_target = True
+            if not has_target:
+                raise ValueError(f"Step {idx} (switch_tab): require 'tab_index' or 'url_contains'")
+        elif action == "extract_schema":
+            from duzk_engine import aria_snapshot as aria_snap
+
+            schema = raw_step.get("schema")
+            if not isinstance(schema, dict):
+                raise ValueError(f"Step {idx} (extract_schema): 'schema' must be an object")
+            ok_schema, schema_err = aria_snap.validate_extract_schema(schema)
+            if not ok_schema:
+                raise ValueError(f"Step {idx} (extract_schema): {schema_err}")
+            step_out = {"action": "extract_schema", "schema": copy.deepcopy(schema)}
+            if raw_step.get("save_as"):
+                step_out["save_as"] = str(raw_step["save_as"]).strip()
+        elif action == "assert_health":
+            step_out = {
+                "action": "assert_health",
+                "platform": str(raw_step.get("platform") or "").strip(),
+            }
+        elif action == "if_url_contains":
+            substring = _require_non_empty_str(raw_step, "substring", action, idx)
+            nested = raw_step.get("steps")
+            if not isinstance(nested, list) or not nested:
+                raise ValueError(f"Step {idx} (if_url_contains): 'steps' must be a non-empty list")
+            step_out = {
+                "action": "if_url_contains",
+                "substring": substring,
+                "steps": validate_workflow_steps(nested),
+            }
+            if raw_step.get("else_steps") is not None:
+                if not isinstance(raw_step["else_steps"], list):
+                    raise ValueError(f"Step {idx} (if_url_contains): 'else_steps' must be a list")
+                step_out["else_steps"] = validate_workflow_steps(raw_step["else_steps"])
+        elif action == "retry":
+            attempts_val = _require_number(raw_step, "attempts", action, idx, non_negative=True)
+            attempts_int = int(attempts_val)
+            if attempts_int < 1 or attempts_int > 10:
+                raise ValueError(f"Step {idx} (retry): 'attempts' must be between 1 and 10")
+            nested = raw_step.get("steps")
+            if not isinstance(nested, list) or not nested:
+                raise ValueError(f"Step {idx} (retry): 'steps' must be a non-empty list")
+            delay_s = 1.0
+            if raw_step.get("delay_sec") not in (None, ""):
+                delay_s = _require_number(raw_step, "delay_sec", action, idx, non_negative=True)
+            step_out = {
+                "action": "retry",
+                "attempts": attempts_int,
+                "delay_sec": delay_s,
+                "steps": validate_workflow_steps(nested),
+            }
         else:  # pragma: no cover - guarded by SUPPORTED_ACTIONS check
             raise ValueError(f"Step {idx}: unsupported action {action!r}")
 
@@ -272,6 +381,49 @@ def builtin_presets() -> list[dict[str, Any]]:
                 {"action": "wait", "seconds": 2},
                 {"action": "eval_js", "script": "document.title"},
                 {"action": "screenshot", "filename": "webpage_capture.png"},
+            ],
+        },
+        {
+            "id": "preset-cookie-robot-vn",
+            "name": "Cookie Robot VN (Pre-Login)",
+            "description": "Nuôi cookie tự nhiên trên các trang tin tức & TMĐT Việt Nam (VnExpress, TuoiTre, Wikipedia, Tiki) trước khi đăng nhập tài khoản.",
+            "builtin": True,
+            "created_at": "2026-12-25T00:00:00",
+            "steps": [
+                {"action": "goto", "url": "https://vnexpress.net"},
+                {"action": "wait_for_network_idle", "timeout_ms": 8000, "idle_ms": 400},
+                {"action": "random_scroll", "min_y": 300, "max_y": 900},
+                {"action": "random_wait", "min_seconds": 1.5, "max_seconds": 3.5},
+                {"action": "goto", "url": "https://tuoitre.vn"},
+                {"action": "wait_for_network_idle", "timeout_ms": 8000, "idle_ms": 400},
+                {"action": "random_scroll", "min_y": 300, "max_y": 800},
+                {"action": "random_wait", "min_seconds": 1.5, "max_seconds": 3.0},
+                {"action": "goto", "url": "https://vi.wikipedia.org/wiki/Trang_Ch%C3%ADnh"},
+                {"action": "random_scroll", "min_y": 250, "max_y": 650},
+                {"action": "goto", "url": "https://tiki.vn"},
+                {"action": "random_wait", "min_seconds": 2.0, "max_seconds": 4.0},
+            ],
+        },
+        {
+            "id": "preset-cookie-robot-global",
+            "name": "Cookie Robot Global (Pre-Login)",
+            "description": "Nuôi cookie quốc tế tự nhiên (Wikipedia EN, BBC, Reddit, Amazon) kèm tự động bấm đồng ý cookie banner trước khi đăng nhập.",
+            "builtin": True,
+            "created_at": "2026-12-25T00:00:00",
+            "steps": [
+                {"action": "goto", "url": "https://en.wikipedia.org/wiki/Main_Page"},
+                {"action": "wait_for_network_idle", "timeout_ms": 8000, "idle_ms": 400},
+                {"action": "random_scroll", "min_y": 300, "max_y": 800},
+                {"action": "goto", "url": "https://www.bbc.com"},
+                {"action": "random_wait", "min_seconds": 1.5, "max_seconds": 3.0},
+                {
+                    "action": "if_exists",
+                    "selector": "button:has-text('Accept'), button:has-text('I agree'), button[id*='accept' i]",
+                    "steps": [{"action": "click_human", "selector": "button:has-text('Accept'), button:has-text('I agree'), button[id*='accept' i]"}],
+                },
+                {"action": "random_scroll", "min_y": 400, "max_y": 900},
+                {"action": "goto", "url": "https://www.reddit.com"},
+                {"action": "random_wait", "min_seconds": 1.5, "max_seconds": 3.5},
             ],
         },
     ]
@@ -534,6 +686,16 @@ def execute_playwright_workflow(
     total = len(normalized_steps)
     completed = 0
     screenshots: list[str] = []
+    extracted_items: list[dict[str, Any]] = []
+    active_page = page
+
+    def _sleep_cancelable(seconds: float) -> bool:
+        if seconds <= 0:
+            return False
+        if stop_event is not None:
+            return bool(stop_event.wait(seconds))
+        time.sleep(seconds)
+        return False
 
     for idx, step in enumerate(normalized_steps, start=1):
         if stop_event is not None and stop_event.is_set():
@@ -552,64 +714,152 @@ def execute_playwright_workflow(
 
         try:
             if action == "goto":
-                page.goto(substitute_variables(step["url"], variables))
+                active_page.goto(substitute_variables(step["url"], variables))
             elif action == "wait":
-                seconds = step["seconds"]
-                if stop_event is not None:
-                    if stop_event.wait(seconds):
-                        _emit_log(on_log, f"Workflow stopped during wait at step {idx}/{total}")
-                        return {
-                            "ok": False,
-                            "stopped": True,
-                            "completed": completed,
-                            "total": total,
-                            "screenshots": screenshots,
-                            "error": "Workflow stopped by user",
-                        }
-                else:
-                    time.sleep(seconds)
+                if _sleep_cancelable(float(step["seconds"])):
+                    _emit_log(on_log, f"Workflow stopped during wait at step {idx}/{total}")
+                    return {
+                        "ok": False,
+                        "stopped": True,
+                        "completed": completed,
+                        "total": total,
+                        "screenshots": screenshots,
+                        "error": "Workflow stopped by user",
+                    }
             elif action == "click":
-                page.click(substitute_variables(step["selector"], variables))
+                active_page.click(substitute_variables(step["selector"], variables))
             elif action == "type":
-                page.fill(
+                active_page.fill(
                     substitute_variables(step["selector"], variables),
                     substitute_variables(step["text"], variables),
                 )
             elif action == "scroll":
-                page.mouse.wheel(0, step["delta_y"])
+                active_page.mouse.wheel(0, step["delta_y"])
             elif action == "press":
-                page.keyboard.press(substitute_variables(step["key"], variables))
+                active_page.keyboard.press(substitute_variables(step["key"], variables))
             elif action == "screenshot":
                 out_path = _resolve_screenshot_path(
                     substitute_variables(step["filename"], variables), screenshot_dir
                 )
-                page.screenshot(path=out_path)
+                active_page.screenshot(path=out_path)
                 screenshots.append(out_path)
             elif action == "eval_js":
-                page.evaluate(substitute_variables(step["script"], variables))
+                active_page.evaluate(substitute_variables(step["script"], variables))
             elif action == "wait_for_selector":
                 sel = substitute_variables(step["selector"], variables)
                 timeout_ms = step.get("timeout_ms", 10_000)
-                if hasattr(page, "wait_for_selector"):
-                    page.wait_for_selector(sel, timeout=timeout_ms)
+                if hasattr(active_page, "wait_for_selector"):
+                    active_page.wait_for_selector(sel, timeout=timeout_ms)
                 else:
                     # Fallback for simple mocks
-                    _selector_exists(page, sel)
+                    _selector_exists(active_page, sel)
             elif action == "click_human":
-                _human_click(page, substitute_variables(step["selector"], variables))
+                _human_click(active_page, substitute_variables(step["selector"], variables))
             elif action == "type_human":
                 _human_type(
-                    page,
+                    active_page,
                     substitute_variables(step["selector"], variables),
                     substitute_variables(step["text"], variables),
                     delay_ms=float(step.get("delay_ms", 65)),
                 )
+            elif action == "select_option":
+                sel = substitute_variables(step["selector"], variables)
+                loc = active_page.locator(sel).first if hasattr(active_page, "locator") else active_page
+                if "value" in step:
+                    opt_val = substitute_variables(step["value"], variables)
+                    if hasattr(loc, "select_option"):
+                        loc.select_option(value=opt_val)
+                    else:
+                        active_page.select_option(sel, value=opt_val)
+                elif "label" in step:
+                    opt_lbl = substitute_variables(step["label"], variables)
+                    if hasattr(loc, "select_option"):
+                        loc.select_option(label=opt_lbl)
+                    else:
+                        active_page.select_option(sel, label=opt_lbl)
+                else:
+                    opt_idx = int(step["index"])
+                    if hasattr(loc, "select_option"):
+                        loc.select_option(index=opt_idx)
+                    else:
+                        active_page.select_option(sel, index=opt_idx)
+            elif action == "upload_file":
+                sel = substitute_variables(step["selector"], variables)
+                resolved_files = [
+                    substitute_variables(fp, variables) for fp in (step.get("file_paths") or [])
+                ]
+                for fp in resolved_files:
+                    if not Path(fp).is_file():
+                        raise FileNotFoundError(f"Upload file not found: {fp}")
+                files_arg: Any = resolved_files if len(resolved_files) > 1 else resolved_files[0]
+                if hasattr(active_page, "locator"):
+                    active_page.locator(sel).first.set_input_files(files_arg)
+                else:
+                    active_page.set_input_files(sel, files_arg)
+            elif action == "wait_for_network_idle":
+                from duzk_engine import aria_snapshot as aria_snap
+
+                t_ms = int(step.get("timeout_ms") or 10_000)
+                i_ms = int(step.get("idle_ms") or 500)
+                if hasattr(active_page, "on") and hasattr(active_page, "remove_listener"):
+                    aria_snap.wait_for_network_idle_page(active_page, timeout_ms=t_ms, idle_ms=i_ms)
+                elif hasattr(active_page, "wait_for_load_state"):
+                    with suppress(Exception):
+                        active_page.wait_for_load_state("networkidle", timeout=t_ms)
+            elif action == "switch_tab":
+                ctx = getattr(active_page, "context", None)
+                pages = list(getattr(ctx, "pages", None) or []) if ctx is not None else []
+                if not pages:
+                    raise RuntimeError("No tabs available in browser context")
+                chosen = None
+                if step.get("url_contains"):
+                    needle = substitute_variables(step["url_contains"], variables).lower()
+                    for candidate in pages:
+                        if needle in str(getattr(candidate, "url", "") or "").lower():
+                            chosen = candidate
+                            break
+                    if chosen is None:
+                        raise RuntimeError(f"No tab URL matching {needle!r}")
+                else:
+                    t_idx = int(step.get("tab_index") or 0)
+                    if not 0 <= t_idx < len(pages):
+                        raise IndexError(f"tab_index {t_idx} out of range (tabs={len(pages)})")
+                    chosen = pages[t_idx]
+                with suppress(Exception):
+                    chosen.bring_to_front()
+                active_page = chosen
+            elif action == "extract_schema":
+                from duzk_engine import aria_snapshot as aria_snap
+
+                raw_aria = ""
+                if hasattr(active_page, "locator"):
+                    root_loc = active_page.locator(":root")
+                    if hasattr(root_loc, "aria_snapshot"):
+                        raw_aria = str(root_loc.aria_snapshot() or "")
+                _, refs = aria_snap.annotate_aria_snapshot(raw_aria)
+                extracted = aria_snap.extract_deterministic(step["schema"], refs)
+                extracted_items.append(
+                    {
+                        "url": str(getattr(active_page, "url", "") or ""),
+                        "save_as": str(step.get("save_as") or f"step_{idx}"),
+                        "data": extracted,
+                    }
+                )
+            elif action == "assert_health":
+                import creator_ops
+
+                health = creator_ops.check_page_health_playwright(
+                    active_page, platform=str(step.get("platform") or "")
+                )
+                status_val = str(health.get("status") or "Live")
+                if status_val in ("Checkpoint", "Die", "Chưa đăng nhập", "Bị hạn chế"):
+                    raise RuntimeError(f"Account {status_val}: {health.get('reason') or ''}".strip())
             elif action == "if_exists":
                 sel = substitute_variables(step["selector"], variables)
-                branch = step["steps"] if _selector_exists(page, sel) else step.get("else_steps", [])
+                branch = step["steps"] if _selector_exists(active_page, sel) else step.get("else_steps", [])
                 if branch:
                     sub_res = execute_playwright_workflow(
-                        page,
+                        active_page,
                         branch,
                         on_log=on_log,
                         stop_event=stop_event,
@@ -617,6 +867,8 @@ def execute_playwright_workflow(
                         variables=variables,
                     )
                     screenshots.extend(sub_res.get("screenshots", []))
+                    if sub_res.get("extracted"):
+                        extracted_items.extend(sub_res["extracted"])
                     if not sub_res.get("ok"):
                         return {
                             "ok": False,
@@ -626,12 +878,37 @@ def execute_playwright_workflow(
                             "screenshots": screenshots,
                             "error": sub_res.get("error", "if_exists branch failed"),
                         }
+            elif action == "if_url_contains":
+                needle = substitute_variables(step["substring"], variables).lower()
+                cur_url = str(getattr(active_page, "url", "") or "").lower()
+                branch = step["steps"] if needle in cur_url else step.get("else_steps", [])
+                if branch:
+                    sub_res = execute_playwright_workflow(
+                        active_page,
+                        branch,
+                        on_log=on_log,
+                        stop_event=stop_event,
+                        screenshot_dir=screenshot_dir,
+                        variables=variables,
+                    )
+                    screenshots.extend(sub_res.get("screenshots", []))
+                    if sub_res.get("extracted"):
+                        extracted_items.extend(sub_res["extracted"])
+                    if not sub_res.get("ok"):
+                        return {
+                            "ok": False,
+                            "stopped": sub_res.get("stopped", False),
+                            "completed": completed,
+                            "total": total,
+                            "screenshots": screenshots,
+                            "error": sub_res.get("error", "if_url_contains branch failed"),
+                        }
             elif action == "loop":
                 for iteration in range(1, int(step["count"]) + 1):
                     loop_vars = dict(variables or {})
                     loop_vars["loop_index"] = iteration
                     sub_res = execute_playwright_workflow(
-                        page,
+                        active_page,
                         step["steps"],
                         on_log=on_log,
                         stop_event=stop_event,
@@ -639,6 +916,8 @@ def execute_playwright_workflow(
                         variables=loop_vars,
                     )
                     screenshots.extend(sub_res.get("screenshots", []))
+                    if sub_res.get("extracted"):
+                        extracted_items.extend(sub_res["extracted"])
                     if not sub_res.get("ok"):
                         return {
                             "ok": False,
@@ -648,11 +927,37 @@ def execute_playwright_workflow(
                             "screenshots": screenshots,
                             "error": sub_res.get("error", f"loop iteration {iteration} failed"),
                         }
-            elif action == "random_wait":
-                seconds = random.uniform(float(step["min_seconds"]), float(step["max_seconds"]))
-                if stop_event is not None:
-                    if stop_event.wait(seconds):
-                        _emit_log(on_log, f"Workflow stopped during random_wait at step {idx}/{total}")
+            elif action == "retry":
+                attempts = int(step["attempts"])
+                delay_sec = float(step.get("delay_sec") or 0.0)
+                last_err = "Retry attempts exhausted"
+                sub_ok = False
+                for attempt in range(1, attempts + 1):
+                    sub_res = execute_playwright_workflow(
+                        active_page,
+                        step["steps"],
+                        on_log=on_log,
+                        stop_event=stop_event,
+                        screenshot_dir=screenshot_dir,
+                        variables=variables,
+                    )
+                    screenshots.extend(sub_res.get("screenshots", []))
+                    if sub_res.get("extracted"):
+                        extracted_items.extend(sub_res["extracted"])
+                    if sub_res.get("ok"):
+                        sub_ok = True
+                        break
+                    if sub_res.get("stopped"):
+                        return {
+                            "ok": False,
+                            "stopped": True,
+                            "completed": completed,
+                            "total": total,
+                            "screenshots": screenshots,
+                            "error": sub_res.get("error", "Workflow stopped by user"),
+                        }
+                    last_err = str(sub_res.get("error") or last_err)
+                    if attempt < attempts and _sleep_cancelable(delay_sec):
                         return {
                             "ok": False,
                             "stopped": True,
@@ -661,29 +966,38 @@ def execute_playwright_workflow(
                             "screenshots": screenshots,
                             "error": "Workflow stopped by user",
                         }
-                else:
-                    time.sleep(seconds)
+                if not sub_ok:
+                    raise RuntimeError(last_err)
+            elif action == "random_wait":
+                seconds = random.uniform(float(step["min_seconds"]), float(step["max_seconds"]))
+                if _sleep_cancelable(seconds):
+                    _emit_log(on_log, f"Workflow stopped during random_wait at step {idx}/{total}")
+                    return {
+                        "ok": False,
+                        "stopped": True,
+                        "completed": completed,
+                        "total": total,
+                        "screenshots": screenshots,
+                        "error": "Workflow stopped by user",
+                    }
             elif action == "random_scroll":
                 total_y = random.uniform(float(step["min_y"]), float(step["max_y"]))
                 chunks = random.randint(2, 4)
                 chunk_y = total_y / chunks
                 for _ in range(chunks):
-                    page.mouse.wheel(0, round(chunk_y, 1))
-                    if stop_event is not None:
-                        if stop_event.wait(random.uniform(0.08, 0.22)):
-                            return {
-                                "ok": False,
-                                "stopped": True,
-                                "completed": completed,
-                                "total": total,
-                                "screenshots": screenshots,
-                                "error": "Workflow stopped by user",
-                            }
-                    else:
-                        time.sleep(random.uniform(0.08, 0.22))
+                    active_page.mouse.wheel(0, round(chunk_y, 1))
+                    if _sleep_cancelable(random.uniform(0.08, 0.22)):
+                        return {
+                            "ok": False,
+                            "stopped": True,
+                            "completed": completed,
+                            "total": total,
+                            "screenshots": screenshots,
+                            "error": "Workflow stopped by user",
+                        }
             elif action == "random_goto":
                 chosen_url = random.choice(step["urls"])
-                page.goto(substitute_variables(chosen_url, variables))
+                active_page.goto(substitute_variables(chosen_url, variables))
         except Exception as exc:
             _emit_log(on_log, f"[{idx}/{total}] Failed {action}: {exc}")
             return {
@@ -697,12 +1011,15 @@ def execute_playwright_workflow(
         completed += 1
         _emit_log(on_log, f"[{idx}/{total}] Completed {action}")
 
-    return {
+    result_payload: dict[str, Any] = {
         "ok": True,
         "completed": completed,
         "total": total,
         "screenshots": screenshots,
     }
+    if extracted_items:
+        result_payload["extracted"] = extracted_items
+    return result_payload
 
 
 def run_batch_workflow(

@@ -593,6 +593,247 @@ class ChannelMetricsStore:
 # 4. Playwright CDP Channel Metrics Collector
 # ---------------------------------------------------------------------------
 
+_MAX_CAPTURED_RESPONSES = 40
+_MAX_CAPTURED_BYTES = 262_144
+_METRIC_FIELDS = ("followers", "views", "likes", "videos")
+
+
+def _coerce_metric_int(value: Any) -> int | None:
+    """Convert raw numeric or formatted metric values into non-negative integers."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        if value < 0:
+            return None
+        return int(round(value))
+    text = str(value).strip()
+    if not text:
+        return None
+    parsed = parse_metric_number(text)
+    if parsed is None or parsed < 0:
+        return None
+    return parsed
+
+
+def _walk_json_dicts(payload: Any, *, max_nodes: int = 1500):
+    """Yield dict nodes breadth-first from a JSON structure with a node cap."""
+    queue: list[Any] = [payload]
+    visited = 0
+    while queue and visited < max_nodes:
+        current = queue.pop(0)
+        visited += 1
+        if isinstance(current, dict):
+            yield current
+            for v in current.values():
+                if isinstance(v, (dict, list)):
+                    queue.append(v)
+        elif isinstance(current, list):
+            for item in current:
+                if isinstance(item, (dict, list)):
+                    queue.append(item)
+
+
+def _pick_metric_from_dict(node: dict[str, Any], keys: tuple[str, ...]) -> int | None:
+    """Return the first non-negative integer found under candidate keys in a dict."""
+    for key in keys:
+        if key in node:
+            val = _coerce_metric_int(node.get(key))
+            if val is not None:
+                return val
+    return None
+
+
+def _extract_metrics_by_key_map(
+    payload: Any,
+    key_map: dict[str, tuple[str, ...]],
+) -> dict[str, int | None]:
+    """Scan JSON dicts using a per-platform field-key mapping."""
+    result: dict[str, int | None] = {field: None for field in _METRIC_FIELDS}
+    for node in _walk_json_dicts(payload):
+        for field in _METRIC_FIELDS:
+            keys = key_map.get(field) or ()
+            val = _pick_metric_from_dict(node, keys)
+            if val is not None:
+                prev = result[field]
+                if prev is None or val > prev:
+                    result[field] = val
+    return result
+
+
+def extract_tiktok_metrics_from_json(payload: Any) -> dict[str, int | None]:
+    """Extract followers, views, likes, and videos from TikTok Studio JSON responses."""
+    key_map = {
+        "followers": (
+            "followerCount",
+            "follower_count",
+            "followers_count",
+            "fans",
+            "fansCount",
+            "follower",
+        ),
+        "views": (
+            "video_views",
+            "videoViews",
+            "total_views",
+            "totalViews",
+            "playCount",
+            "play_count",
+            "viewCount",
+            "view_count",
+            "profile_views",
+            "pv",
+        ),
+        "likes": (
+            "heartCount",
+            "heart_count",
+            "heart",
+            "diggCount",
+            "digg_count",
+            "likeCount",
+            "like_count",
+            "likes",
+        ),
+        "videos": (
+            "videoCount",
+            "video_count",
+            "aweme_count",
+            "post_count",
+            "videos",
+        ),
+    }
+    return _extract_metrics_by_key_map(payload, key_map)
+
+
+def extract_youtube_metrics_from_json(payload: Any) -> dict[str, int | None]:
+    """Extract channel metrics from YouTube Studio JSON API responses."""
+    key_map = {
+        "followers": (
+            "subscriberCount",
+            "subscribersCount",
+            "totalSubscribers",
+            "subscriber_count",
+            "subscribers",
+        ),
+        "views": (
+            "viewCount",
+            "viewsCount",
+            "totalViews",
+            "view_count",
+            "views",
+        ),
+        "likes": (
+            "likeCount",
+            "likesCount",
+            "totalLikes",
+            "like_count",
+            "likes",
+        ),
+        "videos": (
+            "videoCount",
+            "videosCount",
+            "totalVideos",
+            "video_count",
+            "videos",
+        ),
+    }
+    return _extract_metrics_by_key_map(payload, key_map)
+
+
+def extract_facebook_metrics_from_json(payload: Any) -> dict[str, int | None]:
+    """Extract creator/page KPIs from Meta/Facebook Studio JSON responses."""
+    key_map = {
+        "followers": (
+            "followers_count",
+            "follower_count",
+            "page_followers",
+            "fan_count",
+            "followersCount",
+        ),
+        "views": (
+            "video_views",
+            "post_views",
+            "media_views",
+            "views_count",
+            "view_count",
+            "impressions",
+            "videoViews",
+        ),
+        "likes": (
+            "likes_count",
+            "like_count",
+            "reactions_count",
+            "reaction_count",
+            "page_likes",
+            "likesCount",
+        ),
+        "videos": (
+            "video_count",
+            "videos_count",
+            "reels_count",
+            "post_count",
+            "videoCount",
+        ),
+    }
+    return _extract_metrics_by_key_map(payload, key_map)
+
+
+_JSON_EXTRACTORS = {
+    "TikTok": extract_tiktok_metrics_from_json,
+    "YouTube": extract_youtube_metrics_from_json,
+    "Facebook": extract_facebook_metrics_from_json,
+}
+
+
+def extract_metrics_from_captured_payloads(
+    platform: str,
+    payloads: list[Any],
+) -> dict[str, int | None]:
+    """Aggregate channel KPIs across captured JSON API responses for a platform."""
+    canonical = normalize_platform_name(platform)
+    extractor = _JSON_EXTRACTORS.get(canonical)
+    aggregated: dict[str, int | None] = {field: None for field in _METRIC_FIELDS}
+    if not extractor or not payloads:
+        return aggregated
+
+    for payload in payloads:
+        candidate = extractor(payload)
+        for field in _METRIC_FIELDS:
+            val = candidate.get(field)
+            if val is not None:
+                prev = aggregated[field]
+                if prev is None or val > prev:
+                    aggregated[field] = val
+    return aggregated
+
+
+def _merge_network_and_text_metrics(
+    net_metrics: dict[str, int | None],
+    text_metrics: dict[str, Any],
+) -> tuple[dict[str, int | None], str]:
+    """Prefer structured network metrics per field and fall back to DOM text regex."""
+    merged: dict[str, int | None] = {}
+    used_network = False
+    used_text = False
+    for field in _METRIC_FIELDS:
+        net_val = net_metrics.get(field)
+        text_val = text_metrics.get(field)
+        if net_val is not None:
+            merged[field] = net_val
+            used_network = True
+        else:
+            merged[field] = text_val
+            if text_val is not None:
+                used_text = True
+
+    if used_network and used_text:
+        source = "mixed"
+    elif used_network:
+        source = "network_json"
+    else:
+        source = "dom_text_fallback"
+    return merged, source
+
+
 def collect_channel_metrics_via_cdp(
     *,
     profile: dict[str, Any],
@@ -601,7 +842,8 @@ def collect_channel_metrics_via_cdp(
     ws_endpoint: str | None = None,
     timeout_ms: int = 30000,
 ) -> dict[str, Any]:
-    """Connect to a running browser via CDP, check health, and extract channel KPIs."""
+    """Connect via CDP, capture Studio JSON responses passively, and fall back to DOM text."""
+    import json as _json
     from playwright.sync_api import sync_playwright
 
     endpoint = str(ws_endpoint or "").strip() or (
@@ -621,12 +863,48 @@ def collect_channel_metrics_via_cdp(
     health: dict[str, Any] = {}
     body_text = ""
     final_url = target_url
+    captured_payloads: list[Any] = []
+
+    def _on_response(response: Any) -> None:
+        if len(captured_payloads) >= _MAX_CAPTURED_RESPONSES:
+            return
+        try:
+            status = int(getattr(response, "status", 200) or 200)
+            if status >= 400:
+                return
+            headers = getattr(response, "headers", None) or {}
+            ctype = str(headers.get("content-type", "") if isinstance(headers, dict) else "").lower()
+            resp_url = str(getattr(response, "url", "") or "").lower()
+            looks_json = (
+                "json" in ctype
+                or "graphql" in resp_url
+                or "/api/" in resp_url
+                or "analytics" in resp_url
+                or "studio" in resp_url
+            )
+            if not looks_json:
+                return
+            raw_len = headers.get("content-length") if isinstance(headers, dict) else None
+            if raw_len is not None and str(raw_len).isdigit() and int(raw_len) > _MAX_CAPTURED_BYTES:
+                return
+            raw_text = response.text()
+            if not isinstance(raw_text, str) or not raw_text.strip():
+                return
+            if len(raw_text.encode("utf-8", errors="ignore")) > _MAX_CAPTURED_BYTES:
+                return
+            parsed = _json.loads(raw_text)
+            if isinstance(parsed, (dict, list)):
+                captured_payloads.append(parsed)
+        except Exception:
+            return
 
     with sync_playwright() as pw:
         browser = pw.chromium.connect_over_cdp(endpoint)
         ctx = browser.contexts[0] if browser.contexts else browser.new_context()
         page = ctx.new_page()
         try:
+            with suppress(Exception):
+                page.on("response", _on_response)
             page.goto(target_url, wait_until="domcontentloaded", timeout=int(timeout_ms))
             page.wait_for_timeout(2500)
             final_url = str(page.url or target_url)
@@ -637,9 +915,13 @@ def collect_channel_metrics_via_cdp(
                 )
         finally:
             with suppress(Exception):
+                page.remove_listener("response", _on_response)
+            with suppress(Exception):
                 page.close()
 
-    metrics = extract_metrics_from_text(canonical_platform, body_text, url=final_url)
+    net_metrics = extract_metrics_from_captured_payloads(canonical_platform, captured_payloads)
+    text_metrics = extract_metrics_from_text(canonical_platform, body_text, url=final_url)
+    metrics, metric_source = _merge_network_and_text_metrics(net_metrics, text_metrics)
     return {
         "ok": True,
         "timestamp": datetime.now().isoformat(timespec="seconds"),
@@ -654,7 +936,11 @@ def collect_channel_metrics_via_cdp(
         "health_status": str(health.get("status") or "Live"),
         "health": health,
         "raw_metrics": {
+            "source": metric_source,
+            "network_responses_captured": len(captured_payloads),
+            "network_metrics": net_metrics,
             "extracted": metrics,
+            "text_fallback": text_metrics,
             "target_url": target_url,
             "text_length": len(body_text),
         },

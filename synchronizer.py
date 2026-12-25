@@ -809,17 +809,18 @@ class WindowSynchronizer:
             self._prev_keys_down[vk] = is_down
 
     def _emit_char_if_printable(self, vk: int, scan: int) -> None:
-        """Translate virtual key to character via ToUnicode and broadcast WM_CHAR."""
+        """Translate virtual key (including multi-char IME/dead-key output) via ToUnicode."""
         if not user32 or not hasattr(user32, "ToUnicode"):
             return
         try:
             kb_state = (ctypes.c_ubyte * 256)()
             if hasattr(user32, "GetKeyboardState"):
                 user32.GetKeyboardState(kb_state)
-            buf = ctypes.create_unicode_buffer(4)
-            rc = user32.ToUnicode(vk, scan, kb_state, buf, 4, 0)
+            buf = ctypes.create_unicode_buffer(8)
+            rc = user32.ToUnicode(vk, scan, kb_state, buf, len(buf), 0)
             if rc > 0 and buf.value:
-                self.broadcast_char(buf.value[0])
+                for ch in str(buf.value[:rc]):
+                    self.broadcast_char(ch)
         except Exception:
             pass
 

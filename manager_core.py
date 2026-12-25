@@ -1538,6 +1538,32 @@ def data_health_report(
             )
         else:
             seeds.setdefault(seed, []).append(normalized_id)
+            if folder.is_dir():
+                for seed_fname in (".duzkbrowser-seed", ".cloakbrowser-seed"):
+                    seed_file = folder / seed_fname
+                    if seed_file.is_file():
+                        with suppress(OSError):
+                            raw_seed = seed_file.read_text(encoding="ascii", errors="ignore").strip()
+                            if raw_seed.isdigit() and int(raw_seed) != seed:
+                                add(
+                                    "seed_file_drift",
+                                    "warning",
+                                    f"{seed_fname} ({raw_seed}) khác với metadata ({seed}); giữ nguyên metadata để tránh đổi fingerprint.",
+                                    profile_id=normalized_id,
+                                    profile_name=profile_name,
+                                )
+                        break
+
+        for ext_item in (profile.get("extensions") or []):
+            ext_str = str(ext_item or "").strip()
+            if ext_str and ("/" in ext_str or "\\" in ext_str) and not Path(ext_str).exists():
+                add(
+                    "broken_extension_path",
+                    "warning",
+                    f"Extension đường dẫn không còn tồn tại: {ext_str}",
+                    profile_id=normalized_id,
+                    profile_name=profile_name,
+                )
 
     for normalized_name, profile_ids in names.items():
         if normalized_name and len(profile_ids) > 1:
@@ -1609,6 +1635,31 @@ def data_health_report(
     elif disk_free_gb and disk_free_gb < 3:
         add("disk_space_low", "warning", f"Ổ dữ liệu chỉ còn {disk_free_gb} GB.")
 
+    screenshots_bytes = 0
+    screenshots_dir = data_root / "screenshots"
+    if screenshots_dir.is_dir():
+        with suppress(OSError):
+            for fp in screenshots_dir.rglob("*"):
+                if fp.is_file():
+                    screenshots_bytes += fp.stat().st_size
+    screenshots_mb = round(screenshots_bytes / (1024 * 1024), 2)
+    if screenshots_mb > 200.0:
+        add(
+            "screenshot_bloat",
+            "warning",
+            f"Thư mục screenshots đang chiếm {screenshots_mb:.1f} MB (> 200 MB).",
+        )
+
+    with suppress(OSError):
+        for jsonl_file in data_root.glob("*.jsonl"):
+            if jsonl_file.is_file() and jsonl_file.stat().st_size > 50 * 1024 * 1024:
+                size_mb = round(jsonl_file.stat().st_size / (1024 * 1024), 1)
+                add(
+                    "jsonl_log_bloat",
+                    "warning",
+                    f"File log {jsonl_file.name} khá lớn ({size_mb} MB).",
+                )
+
     critical = sum(item["severity"] == "critical" for item in issues)
     warnings = sum(item["severity"] == "warning" for item in issues)
     repairable = sum(bool(item["repairable"]) for item in issues)
@@ -1620,6 +1671,7 @@ def data_health_report(
         "warnings": warnings,
         "repairable": repairable,
         "disk_free_gb": disk_free_gb,
+        "screenshots_mb": screenshots_mb,
         "latest_snapshot": str(snapshots[0]) if snapshots else "",
         "snapshot_age_days": snapshot_age_days,
     }
@@ -1993,6 +2045,17 @@ def preflight_profile(
         binary = system_info.get("binary", {})
         if not binary.get("installed"):
             add("critical", "chromium_missing", "Chromium chưa sẵn sàng.")
+        bin_ver = str(binary.get("version") or "").strip()
+        prof_brand_ver = str(profile.get("fp_brand_version") or "").strip()
+        if bin_ver and prof_brand_ver and prof_brand_ver.lower() != "auto":
+            bin_head = bin_ver.split(".", 1)[0]
+            prof_head = prof_brand_ver.split(".", 1)[0]
+            if bin_head.isdigit() and prof_head.isdigit() and abs(int(bin_head) - int(prof_head)) >= 4:
+                add(
+                    "warning",
+                    "brand_version_drift",
+                    f"fp_brand_version ({prof_brand_ver}) lệch so với lõi Chromium ({bin_ver}).",
+                )
         if float(system_info.get("disk_free_gb", 0) or 0) < 1:
             add("warning", "disk_low", "Ổ dữ liệu còn dưới 1 GB.")
         resources = system_info.get("resources", {})
@@ -2001,6 +2064,10 @@ def preflight_profile(
             add("critical", "memory_critical", "RAM trống dưới 0,8 GB.")
         elif resources and available_gb < 2:
             add("warning", "memory_low", "RAM trống dưới 2 GB.")
+
+    custom_fonts = str(profile.get("fonts_dir") or "").strip()
+    if custom_fonts and not Path(custom_fonts).is_dir():
+        add("warning", "missing_fonts_dir", f"Thư mục font riêng không tồn tại: {custom_fonts}")
 
     proxy_id = profile.get("proxy_id", "")
     proxy = next((item for item in proxies if item.get("id") == proxy_id), None)
@@ -2026,6 +2093,8 @@ def preflight_profile(
                     add("warning", "proxy_time", "Không đọc được thời gian kiểm tra proxy.")
                 if health.get("ip_changed"):
                     add("warning", "ip_changed", "IP proxy đã thay đổi từ lần kiểm tra trước.")
+                if health.get("ok") and not health.get("ip") and not str(profile.get("webrtc_ip") or "").strip():
+                    add("warning", "webrtc_ip_missing", "Proxy chưa có exit IP để bảo vệ WebRTC.")
                 for warning in geo_warnings(profile, health):
                     add("warning", "geo_mismatch", warning)
 

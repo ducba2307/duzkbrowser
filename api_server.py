@@ -126,6 +126,7 @@ def build_api_schema(base_url: str = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}") ->
             {"method": "GET", "path": "/api/v2/warmup-schedule", "summary": "Get daily auto-warmup schedule & today summary"},
             {"method": "POST", "path": "/api/v2/warmup-schedule", "summary": "Update daily auto-warmup schedule"},
             {"method": "POST", "path": "/api/v2/affiliate/clip", "summary": "Save clipped product/affiliate link from extension into AffiliateLinkStore/ContentStore"},
+            {"method": "POST", "path": "/mcp", "summary": "Streamable HTTP JSON-RPC 2.0 MCP endpoint (2025-06-18/2026)"},
         ],
     }
 
@@ -298,6 +299,60 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
             return
 
         try:
+            if path == "/mcp":
+                if api.on_mcp_request is None:
+                    self._send_json(
+                        HTTPStatus.NOT_IMPLEMENTED,
+                        {"ok": False, "error": "on_mcp_request callback is not configured"},
+                    )
+                    return
+                if method == "GET":
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "transport": "streamable-http", "endpoint": "/mcp"},
+                    )
+                    return
+                if method != "POST":
+                    self._method_not_allowed(method)
+                    return
+                raw_len = int((self.headers.get("Content-Length") or "0").strip() or "0")
+                raw_bytes = self.rfile.read(raw_len) if raw_len > 0 else b""
+                if not raw_bytes.strip():
+                    raise APIError("Empty /mcp JSON-RPC request body", HTTPStatus.BAD_REQUEST)
+                parsed = json.loads(raw_bytes.decode("utf-8"))
+                if isinstance(parsed, list):
+                    responses = []
+                    for item in parsed:
+                        if isinstance(item, dict):
+                            resp = api.on_mcp_request(item)
+                            if resp is not None:
+                                responses.append(resp)
+                    if not responses:
+                        self.send_response(HTTPStatus.ACCEPTED)
+                        self._send_cors_headers(origin)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    out_bytes = json.dumps(responses, ensure_ascii=False).encode("utf-8")
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(out_bytes)))
+                    self._send_cors_headers(origin)
+                    self.end_headers()
+                    self.wfile.write(out_bytes)
+                    return
+                if not isinstance(parsed, dict):
+                    raise APIError("/mcp payload must be JSON-RPC object or array", HTTPStatus.BAD_REQUEST)
+                resp = api.on_mcp_request(parsed)
+                if resp is None:
+                    self.send_response(HTTPStatus.ACCEPTED)
+                    self._send_cors_headers(origin)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self._send_json(HTTPStatus.OK, resp)
+                return
+
             if path == "/api/v1/health":
                 if method != "GET":
                     self._method_not_allowed(method)
@@ -886,6 +941,7 @@ class LocalAPIServer:
         on_get_warmup_schedule: Callable[[], dict[str, Any]] | None = None,
         on_update_warmup_schedule: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         on_affiliate_clip: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        on_mcp_request: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
         auth_token: str | None = None,
     ) -> None:
         self._host = host
@@ -919,6 +975,7 @@ class LocalAPIServer:
         self.on_get_warmup_schedule = on_get_warmup_schedule
         self.on_update_warmup_schedule = on_update_warmup_schedule
         self.on_affiliate_clip = on_affiliate_clip
+        self.on_mcp_request = on_mcp_request
         self._auth_token = auth_token.strip() if isinstance(auth_token, str) and auth_token.strip() else None
 
         self._lock = threading.Lock()

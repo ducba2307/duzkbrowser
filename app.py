@@ -3294,6 +3294,14 @@ class SafeWorkflowDialog(tk.Toplevel):
         "random_wait": ("min_seconds", "max_seconds", "Tham số 1: Chờ tối thiểu (s) | Tham số 2: Chờ tối đa (s)"),
         "random_scroll": ("min_y", "max_y", "Tham số 1: Cuộn min (px) | Tham số 2: Cuộn max (px)"),
         "random_goto": ("urls", "", "Danh sách URL ngăn cách bởi dấu phẩy hoặc JSON mảng"),
+        "select_option": ("selector", "value", "Tham số 1: CSS selector <select> | Tham số 2: Giá trị value"),
+        "upload_file": ("selector", "file_paths", "Tham số 1: Selector input[type=file] | Tham số 2: Đường dẫn file"),
+        "wait_for_network_idle": ("timeout_ms", "idle_ms", "Tham số 1: Timeout ms (10000) | Tham số 2: Idle ms (500)"),
+        "switch_tab": ("tab_index", "url_contains", "Tham số 1: Số thứ tự tab | Tham số 2: Hoặc từ khóa URL"),
+        "extract_schema": ("schema", "save_as", "Tham số 1: JSON Schema có x-ref | Tham số 2: Tên khóa kết quả"),
+        "assert_health": ("platform", "", "Tham số 1: Nền tảng (Facebook, TikTok, YouTube hoặc trống)"),
+        "if_url_contains": ("substring", "steps", "Tham số 1: Từ khóa URL | Tham số 2: JSON mảng bước con"),
+        "retry": ("attempts", "steps", "Tham số 1: Số lần thử lại (1..10) | Tham số 2: JSON mảng bước con"),
     }
 
     def __init__(self, parent, profile_name: str, *, batch_count: int = 1):
@@ -3495,12 +3503,32 @@ class SafeWorkflowDialog(tk.Toplevel):
         step: dict = {"action": action}
         v1 = self.field1_var.get().strip()
         v2 = self.field2_var.get()
-        if action in ("wait", "scroll", "loop", "random_wait", "random_scroll"):
+        if action in ("wait", "scroll", "loop", "random_wait", "random_scroll", "retry"):
             try:
                 num = float(v1)
                 step[f1_name] = int(num) if num.is_integer() else num
             except ValueError:
                 messagebox.showerror("Giá trị không hợp lệ", f"{f1_name} phải là số.", parent=self)
+                return None
+        elif action == "wait_for_network_idle":
+            if v1:
+                try:
+                    step["timeout_ms"] = int(float(v1))
+                except ValueError:
+                    messagebox.showerror("Giá trị không hợp lệ", "timeout_ms phải là số.", parent=self)
+                    return None
+        elif action == "switch_tab":
+            if v1:
+                try:
+                    step["tab_index"] = int(float(v1))
+                except ValueError:
+                    messagebox.showerror("Giá trị không hợp lệ", "tab_index phải là số.", parent=self)
+                    return None
+        elif action == "extract_schema":
+            try:
+                step["schema"] = json.loads(v1 or "{}")
+            except json.JSONDecodeError as exc:
+                messagebox.showerror("JSON Schema không hợp lệ", str(exc), parent=self)
                 return None
         elif action == "random_goto":
             if v1.startswith("["):
@@ -3520,14 +3548,24 @@ class SafeWorkflowDialog(tk.Toplevel):
                 except json.JSONDecodeError as exc:
                     messagebox.showerror("JSON bước con không hợp lệ", str(exc), parent=self)
                     return None
-            elif f2_name in ("timeout_ms", "delay_ms", "max_seconds", "max_y") and v2.strip():
+            elif f2_name == "file_paths":
+                raw_f2 = v2.strip()
+                if raw_f2.startswith("["):
+                    try:
+                        step["file_paths"] = json.loads(raw_f2)
+                    except json.JSONDecodeError as exc:
+                        messagebox.showerror("JSON file_paths không hợp lệ", str(exc), parent=self)
+                        return None
+                else:
+                    step["file_paths"] = [p.strip() for p in raw_f2.split(",") if p.strip()]
+            elif f2_name in ("timeout_ms", "idle_ms", "delay_ms", "max_seconds", "max_y") and v2.strip():
                 try:
                     num2 = float(v2.strip())
                     step[f2_name] = int(num2) if num2.is_integer() else num2
                 except ValueError:
                     messagebox.showerror("Giá trị không hợp lệ", f"{f2_name} phải là số.", parent=self)
                     return None
-            elif f2_name not in ("timeout_ms", "delay_ms", "max_seconds", "max_y"):
+            elif f2_name not in ("timeout_ms", "idle_ms", "delay_ms", "max_seconds", "max_y"):
                 step[f2_name] = v2
         try:
             return workflow_core.validate_workflow_steps([step])[0]
@@ -6274,6 +6312,20 @@ class CloakManager(tk.Tk):
         saved = sched.save(payload)
         return {"ok": True, "schedule": saved, "is_due": sched.is_due()}
 
+    def _api_mcp_request(self, message: dict) -> dict | None:
+        lock = getattr(self, "_http_mcp_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._http_mcp_lock = lock
+        with lock:
+            srv = getattr(self, "_http_mcp_server", None)
+            if srv is None:
+                import cloak_mcp_server
+
+                srv = cloak_mcp_server.McpStdioServer()
+                self._http_mcp_server = srv
+        return srv.handle_message(message)
+
     def _api_affiliate_clip(self, payload: dict) -> dict:
         if not isinstance(payload, dict):
             raise api_server.APIError("Payload must be a JSON object")
@@ -6444,6 +6496,7 @@ class CloakManager(tk.Tk):
             on_get_warmup_schedule=self._api_get_warmup_schedule,
             on_update_warmup_schedule=self._api_update_warmup_schedule,
             on_affiliate_clip=self._api_affiliate_clip,
+            on_mcp_request=self._api_mcp_request,
             auth_token=api_cfg["token"],
         )
         bound_port = srv.start()

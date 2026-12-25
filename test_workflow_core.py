@@ -92,6 +92,14 @@ class TestValidateWorkflowSteps(unittest.TestCase):
                 "random_wait",
                 "random_scroll",
                 "random_goto",
+                "select_option",
+                "upload_file",
+                "wait_for_network_idle",
+                "switch_tab",
+                "extract_schema",
+                "assert_health",
+                "if_url_contains",
+                "retry",
             },
         )
 
@@ -99,13 +107,15 @@ class TestValidateWorkflowSteps(unittest.TestCase):
 class TestBuiltinPresets(unittest.TestCase):
     def test_builtin_presets_structure(self) -> None:
         presets = builtin_presets()
-        self.assertEqual(len(presets), 15)
+        self.assertEqual(len(presets), 17)
         self.assertEqual(presets, WorkflowStore.builtin_presets())
 
         names = [p["name"] for p in presets]
         self.assertIn("Kiểm tra IP & Fingerprint", names)
         self.assertIn("Làm ấm Google Search", names)
         self.assertIn("Chụp ảnh trang web", names)
+        self.assertIn("Cookie Robot VN (Pre-Login)", names)
+        self.assertIn("Cookie Robot Global (Pre-Login)", names)
         self.assertIn("Facebook Warm-up Tự nhiên", names)
         self.assertIn("Facebook Nick mới (An toàn 1-3 ngày)", names)
         self.assertIn("TikTok Warm-up For You", names)

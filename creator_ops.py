@@ -15,8 +15,10 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 import csv
-from datetime import datetime
+from datetime import datetime, timedelta
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -489,6 +491,82 @@ def build_publish_package(
     }
 
 
+def fill_rich_editor_playwright(page: Any, locator: Any, text: str) -> bool:
+    """Fill Slate/Draft.js/Lexical contenteditable or standard inputs reliably.
+
+    Returns True only when DOM evaluation returns an explicit ``{"ok": True}`` dict
+    so mocked Playwright locators cleanly fall back to ``page.keyboard.insert_text``.
+    """
+    value = str(text or "")
+    if not value:
+        return True
+    try:
+        eval_res = locator.evaluate(
+            """(el, val) => {
+                if (!el) return { ok: false, reason: 'missing_element' };
+                const s = String(val || '');
+                const editable = !!el.isContentEditable || el.getAttribute('contenteditable') === 'true';
+                if (!editable && ('value' in el)) {
+                    el.focus();
+                    const proto = el.tagName === 'TEXTAREA'
+                        ? window.HTMLTextAreaElement?.prototype
+                        : window.HTMLInputElement?.prototype;
+                    const desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+                    if (desc && desc.set) desc.set.call(el, s);
+                    else el.value = s;
+                    el.dispatchEvent(new InputEvent('input', { bubbles: true, data: s, inputType: 'insertText' }));
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                    return { ok: true, mode: 'native_value', actualLength: String(el.value || '').length };
+                }
+                el.focus();
+                try {
+                    const sel = window.getSelection();
+                    const range = document.createRange();
+                    range.selectNodeContents(el);
+                    if (sel) {
+                        sel.removeAllRanges();
+                        sel.addRange(range);
+                    }
+                    document.execCommand('insertText', false, s);
+                    el.dispatchEvent(new InputEvent('input', { bubbles: true, data: s, inputType: 'insertText' }));
+                } catch (err) {
+                    return { ok: false, reason: String(err || 'exec_failed') };
+                }
+                const norm = (t) => String(t || '').replace(/\\s+/g, ' ').trim();
+                const actual = norm(el.innerText || el.textContent || '');
+                const expected = norm(s);
+                const probe = expected.slice(0, Math.min(24, expected.length));
+                const verified = !probe || actual.includes(probe);
+                return { ok: verified, mode: 'slate_execCommand', verified, actualLength: actual.length };
+            }""",
+            value,
+        )
+        return isinstance(eval_res, dict) and eval_res.get("ok") is True
+    except Exception:
+        return False
+
+
+def dispatch_pointer_click_playwright(locator: Any) -> bool:
+    """Dispatch pointerdown/pointerup/click events for React/Meta synthetic handlers."""
+    try:
+        eval_res = locator.evaluate(
+            """(el) => {
+                if (!el) return { ok: false };
+                const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+                const x = rect.left + rect.width / 2;
+                const y = rect.top + rect.height / 2;
+                for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+                    const Evt = type.startsWith('pointer') ? PointerEvent : MouseEvent;
+                    el.dispatchEvent(new Evt(type, { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+                }
+                return { ok: true };
+            }"""
+        )
+        return isinstance(eval_res, dict) and eval_res.get("ok") is True
+    except Exception:
+        return False
+
+
 def prepare_publish_via_cdp(
     *,
     debug_port: int | None = None,
@@ -536,7 +614,8 @@ def prepare_publish_via_cdp(
                         loc = page.locator(sel).first
                         if loc.count() > 0 and loc.is_visible():
                             loc.click(timeout=3000)
-                            page.keyboard.insert_text(caption)
+                            if not fill_rich_editor_playwright(page, loc, caption):
+                                page.keyboard.insert_text(caption)
                             caption_filled = True
                             break
                     except Exception:
@@ -640,13 +719,181 @@ class CampaignStore:
 class CampaignLedger:
     """Append-only anti-duplicate action ledger in data/campaign_history.jsonl."""
 
+    DEFAULT_PROCESSING_TTL_SEC = 600.0
+
     def __init__(self, path: str | Path | None = None) -> None:
         self.path = Path(path) if path else (core.DATA_ROOT / "campaign_history.jsonl")
         self._lock = threading.RLock()
 
+    @property
+    def state_path(self) -> Path:
+        """Companion JSON file storing in-flight PROCESSING / terminal idempotency states."""
+        return Path(f"{self.path}.states.json")
+
     @staticmethod
     def _norm_url(url: str) -> str:
         return str(url or "").strip().rstrip("/").lower()
+
+    @staticmethod
+    def generate_idempotency_key(
+        profile_id: str,
+        target_url: str,
+        *,
+        campaign_id: str = "",
+        scope: str = "seeding",
+    ) -> str:
+        """Generate deterministic 18-char SHA-256 idempotency key."""
+        raw = f"{scope}|{str(campaign_id).strip()}|{str(profile_id).strip()}|{CampaignLedger._norm_url(target_url)}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:18]
+
+    def _load_states_locked(self) -> dict[str, dict[str, Any]]:
+        if not self.state_path.exists():
+            return {}
+        with suppress(Exception):
+            raw = json.loads(self.state_path.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(raw, dict):
+                return {str(k): v for k, v in raw.items() if isinstance(v, dict)}
+        return {}
+
+    def _save_states_locked(self, states: dict[str, dict[str, Any]]) -> None:
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        # Keep map bounded without dropping active PROCESSING records.
+        if len(states) > 10000:
+            active = {k: v for k, v in states.items() if v.get("status") == "PROCESSING"}
+            rest = sorted(
+                ((k, v) for k, v in states.items() if v.get("status") != "PROCESSING"),
+                key=lambda item: float(item[1].get("updated_at") or 0.0),
+                reverse=True,
+            )[: max(1000, 10000 - len(active))]
+            states = {**dict(rest), **active}
+        fd, tmp_name = tempfile.mkstemp(prefix=".states_", suffix=".tmp", dir=str(self.state_path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(states, fh, ensure_ascii=False)
+            os.replace(tmp_name, self.state_path)
+        finally:
+            if os.path.exists(tmp_name):
+                with suppress(OSError):
+                    os.unlink(tmp_name)
+
+    def latest_states(self) -> dict[str, dict[str, Any]]:
+        """Return a snapshot of the idempotency state ledger."""
+        with self._lock:
+            return {k: dict(v) for k, v in self._load_states_locked().items()}
+
+    def begin_action(
+        self,
+        profile_id: str,
+        target_url: str,
+        *,
+        campaign_id: str = "",
+        platform: str = "",
+        processing_ttl_sec: float = DEFAULT_PROCESSING_TTL_SEC,
+    ) -> tuple[bool, str]:
+        """Atomically reserve an action slot (`PROCESSING`) or report duplicate/in-flight."""
+        pid = str(profile_id or "").strip()
+        norm_url = self._norm_url(target_url)
+        key = self.generate_idempotency_key(pid, norm_url)
+        now_ts = time.time()
+        with self._lock:
+            if self.has_completed(pid, norm_url):
+                return False, "already_completed"
+            states = self._load_states_locked()
+            existing = states.get(key)
+            if isinstance(existing, dict):
+                prev_status = str(existing.get("status") or "")
+                if prev_status == "ok":
+                    return False, "already_completed"
+                if prev_status == "PROCESSING":
+                    age = now_ts - float(existing.get("updated_at") or 0.0)
+                    if age < max(1.0, float(processing_ttl_sec)):
+                        return False, "in_flight"
+            states[key] = {
+                "key": key,
+                "profile_id": pid,
+                "target_url": norm_url,
+                "campaign_id": str(campaign_id or ""),
+                "platform": str(platform or ""),
+                "status": "PROCESSING",
+                "updated_at": now_ts,
+                "timestamp": datetime.now().isoformat(timespec="seconds"),
+            }
+            self._save_states_locked(states)
+            return True, key
+
+    def complete_action(
+        self,
+        key: str,
+        *,
+        status: str,
+        error: str = "",
+    ) -> None:
+        """Mark an idempotency reservation as terminal (`ok` or `failed`)."""
+        clean_key = str(key or "").strip()
+        if not clean_key:
+            return
+        with self._lock:
+            states = self._load_states_locked()
+            rec = dict(states.get(clean_key) or {"key": clean_key})
+            rec["status"] = str(status or "failed")
+            rec["error"] = str(error or "")
+            rec["updated_at"] = time.time()
+            rec["timestamp"] = datetime.now().isoformat(timespec="seconds")
+            states[clean_key] = rec
+            self._save_states_locked(states)
+
+    def check_account_rate_limit(
+        self,
+        profile_id: str,
+        *,
+        platform: str = "",
+        min_interval_seconds: float = 0.0,
+        max_daily_posts: int = 0,
+        now: datetime | None = None,
+    ) -> tuple[bool, int, str]:
+        """Enforce cross-run per-account cooldown interval and daily action cap."""
+        interval = max(0.0, float(min_interval_seconds or 0.0))
+        daily_cap = max(0, int(max_daily_posts or 0))
+        if interval <= 0.0 and daily_cap <= 0:
+            return True, 0, "ok"
+
+        pid = str(profile_id or "").strip()
+        plat_norm = str(platform or "").strip().lower()
+        ref_now = now or datetime.now()
+        today_prefix = ref_now.strftime("%Y-%m-%d")
+
+        records = [
+            rec
+            for rec in self.list_records(limit=50000)
+            if rec.get("status") == "ok"
+            and str(rec.get("profile_id") or "").strip() == pid
+            and (not plat_norm or str(rec.get("platform") or "").strip().lower() == plat_norm)
+        ]
+
+        if daily_cap > 0:
+            today_count = sum(1 for r in records if str(r.get("timestamp") or "").startswith(today_prefix))
+            if today_count >= daily_cap:
+                next_day = (ref_now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+                retry_sec = max(1, int(math.ceil((next_day - ref_now).total_seconds())))
+                return False, retry_sec, f"Đạt giới hạn {today_count}/{daily_cap} lượt/ngày cho profile"
+
+        if interval > 0.0 and records:
+            latest_dt: datetime | None = None
+            for rec in records:
+                raw_ts = str(rec.get("timestamp") or "").strip()
+                if not raw_ts:
+                    continue
+                with suppress(ValueError):
+                    parsed = datetime.fromisoformat(raw_ts)
+                    if latest_dt is None or parsed > latest_dt:
+                        latest_dt = parsed
+            if latest_dt is not None:
+                elapsed = (ref_now - latest_dt).total_seconds()
+                if elapsed < interval:
+                    wait_sec = max(1, int(math.ceil(interval - elapsed)))
+                    return False, wait_sec, f"Profile đang cooldown còn {wait_sec}s"
+
+        return True, 0, "ok"
 
     def list_records(self, *, campaign_id: str = "", limit: int = 2000) -> list[dict[str, Any]]:
         if not self.path.exists():
@@ -711,12 +958,25 @@ class CampaignLedger:
         return entry
 
     def _completed_pairs_set(self, *, campaign_id: str = "") -> set[tuple[str, str]]:
-        """Load all completed (profile_id, normalized_url) pairs in a single disk scan."""
-        return {
+        """Load completed and active in-flight (profile_id, normalized_url) pairs."""
+        pairs = {
             (str(rec.get("profile_id") or ""), self._norm_url(rec.get("target_url", "")))
             for rec in self.list_records(campaign_id=campaign_id, limit=50000)
             if rec.get("status") == "ok"
         }
+        now_ts = time.time()
+        with self._lock:
+            for st in self._load_states_locked().values():
+                status = str(st.get("status") or "")
+                if status == "ok" or (
+                    status == "PROCESSING"
+                    and (now_ts - float(st.get("updated_at") or 0.0)) < self.DEFAULT_PROCESSING_TTL_SEC
+                ):
+                    pid = str(st.get("profile_id") or "")
+                    url = self._norm_url(st.get("target_url", ""))
+                    if pid and url:
+                        pairs.add((pid, url))
+        return pairs
 
     def plan_tasks(
         self,
@@ -894,7 +1154,8 @@ def execute_seeding_task_cdp(
                     if loc.count() > 0 and loc.is_visible():
                         loc.click(timeout=3000)
                         if rendered_text:
-                            page.keyboard.insert_text(rendered_text)
+                            if not fill_rich_editor_playwright(page, loc, rendered_text):
+                                page.keyboard.insert_text(rendered_text)
                         comment_filled = True
                         if auto_submit:
                             clicked_submit = False
@@ -935,16 +1196,20 @@ def run_campaign_tasks(
     ledger: CampaignLedger,
     runner_fn: Callable[[dict[str, Any]], dict[str, Any]],
     max_concurrent: int = 2,
+    min_interval_seconds: float = 0.0,
+    max_daily_posts: int = 0,
     stop_event: threading.Event | None = None,
     on_progress: Callable[[dict[str, Any]], None] | None = None,
     sleep_fn: Callable[[float], None] | None = None,
     rng: random.Random | None = None,
 ) -> dict[str, Any]:
-    """Execute planned anti-duplicate campaign tasks with bounded concurrency, jitter, and ledger recording."""
+    """Execute planned anti-duplicate campaign tasks with bounded concurrency, jitter, rate limiting, and ledger recording."""
     plan = ledger.plan_tasks(campaign, profiles, rng=rng)
     tasks: list[dict[str, Any]] = list(plan.get("tasks") or [])
     skipped_duplicates = int(plan.get("skipped_duplicates") or 0)
     campaign_id = str(campaign.get("id") or plan.get("campaign_id") or "")
+    eff_min_interval = max(0.0, float(min_interval_seconds or campaign.get("min_interval_seconds") or 0.0))
+    eff_max_daily = max(0, int(max_daily_posts or campaign.get("max_daily_posts") or 0))
     total = len(tasks)
 
     if total == 0:
@@ -1013,23 +1278,63 @@ def run_campaign_tasks(
                 _emit_progress(task, {"ok": False, "skipped": True, "error": "Stopped"}, "skipped", idx)
                 return
 
+        pid = str(task.get("profile_id") or "")
+        plat = str(task.get("platform") or campaign.get("platform") or "Facebook")
+        target_url = str(task.get("target_url") or "")
+
+        allowed, retry_sec, rl_reason = ledger.check_account_rate_limit(
+            pid,
+            platform=plat,
+            min_interval_seconds=eff_min_interval,
+            max_daily_posts=eff_max_daily,
+        )
+        if not allowed:
+            _emit_progress(
+                task,
+                {"ok": False, "skipped": True, "rate_limited": True, "retry_after_sec": retry_sec, "error": rl_reason},
+                "skipped",
+                idx,
+            )
+            return
+
+        acquired, lock_key_or_reason = ledger.begin_action(
+            pid,
+            target_url,
+            campaign_id=str(task.get("campaign_id") or campaign_id),
+            platform=plat,
+        )
+        if not acquired:
+            _emit_progress(
+                task,
+                {"ok": False, "skipped": True, "duplicate": True, "error": f"Duplicate/in-flight ({lock_key_or_reason})"},
+                "skipped",
+                idx,
+            )
+            return
+
+        status = "failed"
+        error_msg = "Task failed"
+        res: dict[str, Any] = {"ok": False, "error": "Task failed"}
         try:
             raw_res = runner_fn(task)
             res = dict(raw_res) if isinstance(raw_res, dict) else {"ok": bool(raw_res)}
+            is_ok = bool(res.get("ok"))
+            status = "ok" if is_ok else "failed"
+            error_msg = "" if is_ok else str(res.get("error") or "Task failed")
         except Exception as exc:
             res = {"ok": False, "error": str(exc)}
-
-        is_ok = bool(res.get("ok"))
-        status = "ok" if is_ok else "failed"
-        error_msg = "" if is_ok else str(res.get("error") or "Task failed")
+            status = "failed"
+            error_msg = str(exc)
+        finally:
+            ledger.complete_action(lock_key_or_reason, status=status, error=error_msg)
 
         ledger.record_action(
             campaign_id=str(task.get("campaign_id") or campaign_id),
             campaign_name=str(task.get("campaign_name") or campaign.get("name") or ""),
-            profile_id=str(task.get("profile_id") or ""),
+            profile_id=pid,
             profile_name=str(task.get("profile_name") or ""),
-            platform=str(task.get("platform") or campaign.get("platform") or "Facebook"),
-            target_url=str(task.get("target_url") or ""),
+            platform=plat,
+            target_url=target_url,
             rendered_text=str(task.get("rendered_text") or ""),
             tracked_url=str(task.get("tracked_url") or ""),
             status=status,

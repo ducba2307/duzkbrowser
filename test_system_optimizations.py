@@ -170,7 +170,15 @@ class TestStandaloneProxySafetyAndLedgerPerformance(unittest.TestCase):
         srv = mcp.McpStdioServer(backend=MagicMock(spec=mcp.HybridBackend))
         tool_names = {t["name"] for t in srv._tools}
         self.assertIn("clean_profile_caches", tool_names)
-        self.assertEqual(len(tool_names), 36)
+        self.assertIn("browser_click_ref", tool_names)
+        self.assertIn("browser_extract_schema", tool_names)
+        self.assertIn("get_async_task", tool_names)
+        self.assertIn("browser_macros", tool_names)
+        self.assertIn("browser_downloads", tool_names)
+        self.assertIn("build_sticky_proxy", tool_names)
+        self.assertIn("media_intake_ytdlp", tool_names)
+        self.assertEqual(len(tool_names), 46)
+        self.assertEqual(len(srv._tools), 46)
 
     def test_api_v2_new_parity_routes(self) -> None:
         srv = api_server.LocalAPIServer(
