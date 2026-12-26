@@ -12,7 +12,7 @@ from tkinter import ttk
 from typing import Any
 
 
-DEFAULT_MODE = "light"
+DEFAULT_MODE = "dark"
 VALID_MODES = ("dark", "light")
 DEFAULT_PREFS_PATH = Path(__file__).resolve().parent / "data" / "ui-theme.json"
 

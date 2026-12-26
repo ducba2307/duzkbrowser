@@ -84,11 +84,11 @@ class PaletteAndModeTests(unittest.TestCase):
 
     def test_default_mode_and_palette_copy(self) -> None:
         tm = ui_theme.ThemeManager()
-        self.assertEqual(tm.mode, "light")
+        self.assertEqual(tm.mode, "dark")
         p = tm.palette
-        self.assertEqual(p, ui_theme.LIGHT_PALETTE)
+        self.assertEqual(p, ui_theme.DARK_PALETTE)
         p["bg"] = "#000000"
-        self.assertEqual(tm.palette["bg"], "#F5F8FC")
+        self.assertEqual(tm.palette["bg"], "#020617")
 
     def test_set_mode_and_invalid_mode(self) -> None:
         tm = ui_theme.ThemeManager(mode="light")

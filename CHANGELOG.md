@@ -6,7 +6,7 @@
 - **Tính năng**: Đăng ảnh, video từ máy qua Cloudflare R2; đăng video lên Facebook Page; nhập báo cáo CSV để biết video nào ra đơn.
 - **Tính năng**: Mục "Video & đăng bài" soạn bài, đăng ngay hoặc hẹn giờ lên Facebook Page, Instagram và Threads qua API chính thức của Meta; viết caption bằng Muse; trang Kết nối ghi rõ cần gì và cách lấy.
 - **Affiliate**: Bài có link affiliate tự gắn UTM/Sub-ID theo nền tảng và dòng công khai tiếp thị liên kết.
-- **Giao diện**: Mặc định nền sáng, tăng độ tương phản chữ và nút.
+- **Giao diện**: Giữ Dark Mode làm mặc định; tăng độ tương phản chữ, nút và nền card cho Light Mode.
 - **Nền tảng**: App và MCP server chỉ chạy trên Windows.
 - **Bảo mật**: Gỡ extension đóng gói sẵn "Urban Browser Guard" và chặn nạp lại từ hồ sơ cũ.
 - **Bảo mật**: Khóa PIN áp dụng cho xem mật khẩu/2FA, OTP, sửa và xóa hồ sơ qua API/MCP; không trả hoặc nhận `pin_hash` khi xem/sửa.
