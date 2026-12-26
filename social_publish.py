@@ -87,19 +87,18 @@ def compose_text(caption: str, affiliate_url: str = "") -> str:
     return "\n\n".join(part for part in parts if part)
 
 
-def validate_post(platform: str, text: str, media_url: str = "", media_type: str = "") -> None:
+def validate_post(platform: str, text: str, media_url: str = "", media_type: str = "", *, has_file: bool = False) -> None:
+    """``has_file`` means a local file will get its public link when the post is sent."""
     if platform not in PLATFORMS:
         raise SocialError(f"Nền tảng không hỗ trợ: {platform}")
     label = PLATFORMS[platform]
     if media_url and not is_public_https(media_url):
         raise SocialError("Link ảnh/video phải là địa chỉ https:// công khai; Meta tự tải file từ link này.")
-    if media_url and media_type not in ("image", "video"):
+    if (media_url or has_file) and media_type not in ("image", "video"):
         raise SocialError("Hãy chọn loại media: ảnh hoặc video.")
-    if platform == "instagram" and not media_url:
+    if platform == "instagram" and not (media_url or has_file):
         raise SocialError("Instagram bắt buộc có ảnh JPEG hoặc video.")
-    if platform == "facebook" and media_type == "video" and media_url:
-        raise SocialError("Phần Facebook hiện hỗ trợ chữ, link và ảnh; chưa hỗ trợ video.")
-    if not text.strip() and not media_url:
+    if not text.strip() and not (media_url or has_file):
         raise SocialError("Bài đăng chưa có nội dung.")
     length, limit = text_length(platform, text), TEXT_LIMITS[platform]
     if length > limit:
@@ -108,12 +107,30 @@ def validate_post(platform: str, text: str, media_url: str = "", media_type: str
         raise SocialError(f"Threads cho tối đa {THREADS_MAX_LINKS} link trong một bài.")
 
 
-class MetaClient:
-    """Thin client. ``http`` and ``sleep`` are injectable for tests."""
+def write_json_atomic(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.stem}_", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except Exception:
+        with suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+class ApiClient:
+    """JSON over HTTP with readable errors. ``http`` and ``sleep`` are injectable for tests."""
+
+    service = "Meta"
 
     def __init__(self, http: Any = None, sleep: Callable[[float], Any] = time.sleep) -> None:
         self._http = http or httpx.Client(timeout=httpx.Timeout(60.0, connect=15.0))
         self._sleep = sleep
+
+    def _headers(self, token: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {token}"} if token else {}
 
     def _call(
         self,
@@ -122,25 +139,27 @@ class MetaClient:
         *,
         token: str = "",
         publishes: bool = False,
+        body_errors: bool = True,
         hide: tuple[str, ...] = (),
         **kwargs: Any,
     ) -> dict[str, Any]:
         """``publishes`` marks calls that make content live, where a lost reply is ambiguous."""
-        headers = {"Authorization": f"Bearer {token}"} if token else {}
         try:
-            resp = self._http.request(method, url, headers=headers, **kwargs)
+            resp = self._http.request(method, url, headers=self._headers(token), **kwargs)
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
-            raise SocialError("Không kết nối được tới máy chủ Meta. Hãy kiểm tra mạng.") from exc
+            raise SocialError(f"Không kết nối được tới máy chủ {self.service}. Hãy kiểm tra mạng.") from exc
         except httpx.HTTPError as exc:
-            raise SocialError("Mất kết nối khi đang chờ Meta trả lời.", uncertain=publishes) from exc
+            raise SocialError(f"Mất kết nối khi đang chờ {self.service} trả lời.", uncertain=publishes) from exc
 
         try:
             data = resp.json()
         except ValueError:
             data = {}
+        if isinstance(data, list) and data:  # Google wraps some errors in a list.
+            data = data[0]
         if not isinstance(data, dict):
             data = {}
-        if resp.status_code >= 400 or "error" in data:
+        if resp.status_code >= 400 or (body_errors and data.get("error")):
             error = data.get("error")
             detail = error.get("message") if isinstance(error, dict) else error
             message = str(detail or data.get("error_message") or f"HTTP {resp.status_code}")
@@ -149,6 +168,10 @@ class MetaClient:
                     message = message.replace(secret, "***")
             raise SocialError(message, uncertain=publishes and resp.status_code >= 500)
         return data
+
+
+class MetaClient(ApiClient):
+    """Facebook Pages, Instagram, Threads and Muse."""
 
     # ---- Connecting accounts ----
 
@@ -266,7 +289,9 @@ class MetaClient:
         validate_post(platform, text, media_url, post.get("media_type") or "")
 
         if platform == "facebook":
-            if media_url:
+            if media_url and is_video:
+                path, body = "videos", {"file_url": media_url, "description": text}
+            elif media_url:
                 path, body = "photos", {"url": media_url, "caption": text}
             else:
                 path, body = "feed", {"message": text}
@@ -361,7 +386,7 @@ class SocialStore:
         self._encrypt = encrypt
         self._decrypt = decrypt
         self._lock = threading.RLock()
-        self._data: dict[str, Any] = {"muse": {}, "accounts": [], "posts": []}
+        self._data: dict[str, Any] = {"muse": {}, "credentials": {}, "accounts": [], "posts": []}
         if self.path.exists():
             loaded = json.loads(self.path.read_text(encoding="utf-8"))
             self._data.update({k: loaded[k] for k in self._data if k in loaded})
@@ -371,16 +396,7 @@ class SocialStore:
                 post.update(status="uncertain", error="App bị đóng khi đang đăng. Hãy kiểm tra trên trang.")
 
     def _save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".social_", suffix=".tmp", dir=str(self.path.parent))
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(self._data, fh, ensure_ascii=False, indent=2)
-            os.replace(tmp, self.path)
-        except Exception:
-            with suppress(OSError):
-                os.unlink(tmp)
-            raise
+        write_json_atomic(self.path, self._data)
 
     # Accounts: tokens are only decrypted by account_with_token().
 
@@ -443,6 +459,27 @@ class SocialStore:
     def has_muse(self) -> bool:
         with self._lock:
             return bool(self._data["muse"].get("key"))
+
+    # Other service keys (Gemini, R2), stored as one encrypted JSON object each.
+
+    def set_credential(self, name: str, values: dict[str, str]) -> None:
+        with self._lock:
+            self._data["credentials"][name] = self._encrypt(json.dumps(values))
+            self._save()
+
+    def credential(self, name: str) -> dict[str, str]:
+        with self._lock:
+            sealed = self._data["credentials"].get(name)
+            return json.loads(self._decrypt(sealed)) if sealed else {}
+
+    def has_credential(self, name: str) -> bool:
+        with self._lock:
+            return name in self._data["credentials"]
+
+    def clear_credential(self, name: str) -> None:
+        with self._lock:
+            self._data["credentials"].pop(name, None)
+            self._save()
 
     # Posts
 
@@ -512,8 +549,14 @@ class SocialStore:
 class SocialService:
     """Runs the queue in the background while the app is open."""
 
-    def __init__(self, store: SocialStore, client: MetaClient | None = None) -> None:
+    def __init__(
+        self,
+        store: SocialStore,
+        client: MetaClient | None = None,
+        upload: Callable[[str], str] | None = None,
+    ) -> None:
         self.store = store
+        self._upload = upload
         self.client = client or MetaClient()
         self._busy = threading.Lock()
 
@@ -535,6 +578,12 @@ class SocialService:
             account = self.store.account_with_token(post["account_key"])
             if account is None:
                 raise SocialError("Tài khoản này đã bị ngắt kết nối.")
+            if post.get("media_path"):
+                if not Path(post["media_path"]).is_file():
+                    raise SocialError("Không còn thấy file ảnh/video trên máy.")
+                if self._upload is None:
+                    raise SocialError("Chưa kết nối Cloudflare R2 để gửi file từ máy.")
+                post = {**post, "media_url": self._upload(post["media_path"])}
             result = self.client.publish(account, post)
         except SocialError as exc:
             self.store.update_post(post["id"], status="uncertain" if exc.uncertain else "failed", error=str(exc))

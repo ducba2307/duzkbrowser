@@ -56,6 +56,13 @@ class PublishTests(unittest.TestCase):
         )
         self.assertEqual([r.url.path for r in seen], ["/v27.0/77/feed", "/v27.0/77/photos"])
 
+    def test_facebook_video_uses_file_url(self) -> None:
+        client, seen = _client(lambda _r: httpx.Response(200, json={"id": "v1"}))
+        post = {"text": "a", "media_url": "https://cdn.vn/a.mp4", "media_type": "video"}
+        self.assertEqual(client.publish(_account("facebook"), post), "v1")
+        self.assertEqual(seen[0].url.path, "/v27.0/77/videos")
+        self.assertIn(b"file_url=", seen[0].content)
+
     def test_instagram_video_is_a_reel(self) -> None:
         def handler(req: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json={"id": "c1", "status_code": "FINISHED"})
@@ -165,6 +172,29 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(len(self._run(ok)), 1)
         self.assertEqual(len(self._run(ok)), 0)
         self.assertEqual([p["status"] for p in self.store.posts()], ["published", "scheduled"])
+
+    def test_local_file_is_uploaded_before_publishing(self) -> None:
+        clip = Path(self.folder) / "a.mp4"
+        clip.write_bytes(b"x")
+        client, seen = _client(lambda _r: httpx.Response(200, json={"id": "9"}))
+        self.store.add_post({**self.post, "media_path": str(clip), "media_type": "video"})
+        sp.SocialService(self.store, client, upload=lambda p: "https://r2.vn/a.mp4").run_once()
+        self.assertEqual(self.store.posts()[0]["status"], "published")
+        self.assertIn(b"r2.vn", seen[0].content)
+
+    def test_local_file_without_storage_fails_clearly(self) -> None:
+        clip = Path(self.folder) / "a.mp4"
+        clip.write_bytes(b"x")
+        self.store.add_post({**self.post, "media_path": str(clip), "media_type": "video"})
+        self.assertEqual(self._run(lambda _r: httpx.Response(200, json={})), [])
+        self.assertIn("R2", self.store.posts()[0]["error"])
+
+    def test_credentials_are_encrypted_and_removable(self) -> None:
+        self.store.set_credential("gemini", {"api_key": "KEY-123"})
+        self.assertNotIn("KEY-123", self.store.path.read_text(encoding="utf-8"))
+        self.assertEqual(_store(self.folder).credential("gemini"), {"api_key": "KEY-123"})
+        self.store.clear_credential("gemini")
+        self.assertFalse(self.store.has_credential("gemini"))
 
     def test_lost_reply_is_uncertain_and_not_retried(self) -> None:
         def handler(req: httpx.Request) -> httpx.Response:

@@ -2,7 +2,9 @@
 
 ## Chưa phát hành
 
-- **Tính năng**: Mục "FB · IG · Threads" soạn bài, đăng ngay hoặc hẹn giờ lên Facebook Page, Instagram và Threads qua API chính thức của Meta; viết caption bằng Muse; trang Kết nối ghi rõ cần gì và cách lấy.
+- **Tính năng**: Làm video affiliate hàng loạt từ ảnh, clip thật: Gemini viết kịch bản và đọc tiếng Việt, clip mở đầu AI tùy chọn (Gemini Omni hoặc Muse Video), ghép 9:16 kèm phụ đề bằng ffmpeg. Phải xem từng video trước khi lên lịch.
+- **Tính năng**: Đăng ảnh, video từ máy qua Cloudflare R2; đăng video lên Facebook Page; nhập báo cáo CSV để biết video nào ra đơn.
+- **Tính năng**: Mục "Video & đăng bài" soạn bài, đăng ngay hoặc hẹn giờ lên Facebook Page, Instagram và Threads qua API chính thức của Meta; viết caption bằng Muse; trang Kết nối ghi rõ cần gì và cách lấy.
 - **Affiliate**: Bài có link affiliate tự gắn UTM/Sub-ID theo nền tảng và dòng công khai tiếp thị liên kết.
 - **Giao diện**: Mặc định nền sáng, tăng độ tương phản chữ và nút.
 - **Nền tảng**: App và MCP server chỉ chạy trên Windows.

@@ -47,10 +47,12 @@ import extensions_core
 import fingerprint_pool
 import manager_core as core
 import mcp_config_writer
+import media_storage
 import sync_core
 import social_publish
 import synchronizer
 import team_core as team
+import video_studio
 import ui_components
 import ui_theme
 import warmup_presets
@@ -5185,6 +5187,7 @@ class CloakManager(tk.Tk):
         self._running_schedule_ids: set[str] = set()
         self.after(15000, self._poll_warmup_schedule)
         self.social_service: social_publish.SocialService | None = None
+        self.video_service: video_studio.VideoService | None = None
         self.after(5000, self._poll_social_queue)
 
     def _maybe_autostart_api(self) -> None:
@@ -5234,7 +5237,7 @@ class CloakManager(tk.Tk):
             {"key": "workflow", "label": "Quy trình", "icon": "⚡", "section": "Tự động hóa"},
             {"key": "warmup_queue", "label": "Nuôi nick (Queue)", "icon": "🔥", "section": "Tự động hóa"},
             {"key": "content_hub", "label": "Content & Affiliate", "icon": "📝", "section": "Tự động hóa"},
-            {"key": "social_hub", "label": "FB · IG · Threads", "icon": "📣", "section": "Tự động hóa"},
+            {"key": "social_hub", "label": "Video & đăng bài", "icon": "📣", "section": "Tự động hóa"},
             {"key": "backup", "label": "Sao lưu", "icon": "💾", "section": "Hệ thống"},
             {"key": "cloud_sync", "label": "Đồng bộ E2E", "icon": "☁️", "section": "Hệ thống"},
             {"key": "snapshots", "label": "Snapshots", "icon": "📸", "section": "Hệ thống"},
@@ -7715,8 +7718,20 @@ class CloakManager(tk.Tk):
             store = social_publish.SocialStore(
                 core.DATA_ROOT / "social.json", core.protect_secret, core.unprotect_secret
             )
-            self.social_service = social_publish.SocialService(store)
+            self.social_service = social_publish.SocialService(store, upload=media_storage.uploader(store))
         return self.social_service
+
+    def _get_video_service(self) -> video_studio.VideoService:
+        """Shared for the same reason: one render queue, whatever window is open."""
+        if self.video_service is None:
+            social = self._get_social_service().store
+            self.video_service = video_studio.VideoService(
+                video_studio.VideoStore(core.DATA_ROOT / "videos.json"),
+                core.DATA_ROOT / "videos",
+                gemini_key=lambda: social.credential("gemini").get("api_key", ""),
+                muse_key=lambda: social.muse()[0],
+            )
+        return self.video_service
 
     def _poll_social_queue(self) -> None:
         if self.closing or self._destroyed:
@@ -7734,20 +7749,21 @@ class CloakManager(tk.Tk):
             return
         try:
             service = self._get_social_service()
+            videos = self._get_video_service()
             links = content_affiliate.AffiliateLinkStore(core.DATA_ROOT / "affiliate_links.json").list_items()
         except (OSError, ValueError, KeyError) as exc:
             messagebox.showerror("Không mở được", f"Không đọc được dữ liệu đã lưu: {exc}", parent=self)
             return
 
-        def track_url(link: dict, platform: str) -> str:
+        def track_url(link: dict, source: str, sub_id: str) -> str:
             return content_affiliate.build_tracked_affiliate_url(
                 link["base_url"],
-                utm_source=platform,
+                utm_source=source,
                 utm_campaign=link.get("default_utm_campaign") or "",
-                sub_id=platform,
+                sub_id=sub_id,
             )
 
-        SocialHubDialog(self, service, self.theme_manager, links=links, track_url=track_url)
+        SocialHubDialog(self, service, self.theme_manager, links=links, track_url=track_url, videos=videos)
 
     def _open_warmup_queue(self) -> None:
         if not self._require("profile.open"):

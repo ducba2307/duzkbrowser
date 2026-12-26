@@ -21,20 +21,35 @@
 - **MCP Server (53 tools)** ([cloak_mcp_server.py](cloak_mcp_server.py)): Hỗ trợ cả `stdio` (`python app.py --mcp` / `CloakBrowserManager.exe --mcp`) và Streamable HTTP (`POST /mcp`, tương thích spec `2025-06-18` / `2026-07-28`), MCP Resources, 5 Prompts, ARIA `[eN]` snapshots, highlight refs, live CDP action recorder, 1-click cài cấu hình MCP cho Antigravity / Cursor / Claude Desktop / Claude Code (`mcp_config_writer.py`).
 - **Local REST API v1/v2** ([api_server.py](api_server.py)): Xác thực Bearer Token, đối xứng 100% schema (`GET /api/v2/schema`), hỗ trợ đầy đủ CRUD hồ sơ, OTP 2FA, cookies, proxy sticky, sync platform, `POST /api/v2/profiles/diversify-fingerprints`, schedules, analytics và campaign runner.
 
-### 4. Đăng bài Facebook Page, Instagram, Threads và viết bài bằng Muse
-Mở **FB · IG · Threads** ở menu trái. Tab **Kết nối** hướng dẫn từng bước và có sẵn link tới trang cần mở.
+### 4. Làm video affiliate và đăng Facebook Page, Instagram, Threads
+Mở **Video & đăng bài** ở menu trái. Tab **Kết nối** hướng dẫn từng bước và có sẵn link tới trang cần mở.
 
-| Kết nối | Cần có | Lấy ở đâu |
-| --- | --- | --- |
-| Facebook Page | App ID, App secret, User access token | [Meta for Developers](https://developers.facebook.com/apps), [Graph API Explorer](https://developers.facebook.com/tools/explorer) |
-| Instagram (Business/Creator) | Access token | App Meta > Instagram > API setup with Instagram business login |
-| Threads | Threads app ID, Threads app secret, Redirect URI https | App Meta > Use cases > Access the Threads API > Settings |
-| Muse (tùy chọn, có tính phí) | API key bắt đầu bằng `LLM_` | [dev.meta.ai](https://dev.meta.ai/) > API keys |
+**Cần những gì**
 
-- Ảnh và video phải có link `https://` công khai vì Meta tự tải file. Facebook hiện hỗ trợ chữ, link và ảnh.
+| Kết nối | Dùng để | Cần có | Lấy ở đâu | Chi phí |
+| --- | --- | --- | --- | --- |
+| Gemini | Kịch bản, giọng đọc, clip AI | API key | [AI Studio > API keys](https://aistudio.google.com/apikey), bật thanh toán ở [Projects](https://aistudio.google.com/projects) | Kịch bản và giọng đọc có gói miễn phí; clip AI khoảng 0,35 USD mỗi clip 5 giây |
+| ffmpeg | Ghép video | Không cần key | `winget install --id Gyan.FFmpeg -e` | Miễn phí |
+| Cloudflare R2 | Gửi file từ máy cho Meta | Account ID, tên bucket, Access Key ID, Secret Access Key | [Cloudflare > R2](https://dash.cloudflare.com/?to=/:account/r2/overview) > Manage API Tokens, quyền Object Read & Write | Có hạn mức miễn phí hằng tháng |
+| Facebook Page | Đăng bài | App ID, App secret, User access token | [Meta for Developers](https://developers.facebook.com/apps), [Graph API Explorer](https://developers.facebook.com/tools/explorer) | Miễn phí |
+| Instagram (Business/Creator) | Đăng bài | Access token | App Meta > Instagram > API setup with Instagram business login | Miễn phí |
+| Threads | Đăng bài | Threads app ID, Threads app secret, Redirect URI https | App Meta > Use cases > Access the Threads API > Settings | Miễn phí |
+| Muse (tùy chọn) | Caption, clip AI thay Gemini | API key bắt đầu bằng `LLM_` | [dev.meta.ai](https://dev.meta.ai/) > API keys | Có tính phí, clip khoảng 0,40 USD mỗi 5 giây |
+
+Giá xem ngày 26/12/2026, hãy kiểm tra lại trên trang của từng dịch vụ. Google Flow không có API công khai nên app dùng Gemini API.
+
+**Cách dùng**
+
+1. **Làm video**: nhập tên, 3 đến 5 điều đúng về sản phẩm, thêm ảnh hoặc clip thật, chọn số video rồi bấm Viết kịch bản.
+2. **Duyệt video**: sửa lời đọc và caption, bấm Tạo video, xem lại từng video rồi bấm Duyệt và lên lịch.
+3. **Kết quả**: nhập báo cáo đơn hàng CSV của trang affiliate. App ghép đơn theo mã `v…` của từng video.
+
+**Lưu ý về Sub ID**: app gắn mã video vào tham số `sub_id` của link. Link rút gọn thường bỏ qua tham số thêm vào. Khi đó hãy bấm Copy mã, tạo link ở trang affiliate với Sub ID là mã này, rồi dán link vào ô Link affiliate của video.
+
 - Bài hẹn giờ chỉ được đăng khi app đang mở. Bài trễ quá 6 giờ không tự đăng.
 - Khi mất kết nối lúc đang đăng, bài chuyển sang **Cần kiểm tra** và không tự đăng lại để tránh trùng.
-- Token được mã hóa bằng Windows DPAPI trong `data/social.json`; App secret không được lưu.
+- Bài có link affiliate tự thêm dòng công khai tiếp thị liên kết; video tự thêm ghi chú giọng đọc hoặc cảnh tạo bằng AI.
+- Key và token được mã hóa bằng Windows DPAPI trong `data/social.json`; App secret không được lưu. Video nằm trong `data/videos/`.
 
 ## Cài đặt từ mã nguồn
 

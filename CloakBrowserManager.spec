@@ -35,7 +35,10 @@ hiddenimports = [
     'dialogs_creator',
     'dialogs_integrations',
     'dialogs_social',
+    'dialogs_video',
+    'media_storage',
     'social_publish',
+    'video_studio',
 ]
 hiddenimports += collect_submodules('duzk_engine')
 

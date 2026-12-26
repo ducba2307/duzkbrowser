@@ -1,4 +1,4 @@
-"""Social hub window: write, schedule and connect Facebook, Instagram, Threads and Muse."""
+"""Social hub window: make videos, write, schedule and connect every service they need."""
 
 from __future__ import annotations
 
@@ -7,17 +7,93 @@ import threading
 import tkinter as tk
 import webbrowser
 from datetime import datetime, timedelta
-from tkinter import messagebox, ttk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
 from typing import Any, Callable
 
+import media_storage
 import social_publish as sp
+import video_studio as vs
+from dialogs_video import MEDIA_PATTERN, VideoTabs
 
 NOT_SELECTED = "Không đăng"
 NO_LINK = "Không gắn link"
 DATE_FORMAT = "%d/%m/%Y %H:%M"
+FFMPEG_COMMAND = "winget install --id Gyan.FFmpeg -e"
+# Guides whose fields are stored as one encrypted credential.
+CREDENTIALS = ("gemini", "r2")
 
 # needs: what to prepare; steps: how to get it; links: official pages; fields: (key, label, is_secret)
 GUIDES: dict[str, dict[str, Any]] = {
+    "gemini": {
+        "title": "Gemini (kịch bản, giọng đọc, clip AI)",
+        "note": (
+            "Kịch bản và giọng đọc có gói miễn phí, giới hạn số lần mỗi ngày; ở gói này Google được dùng nội dung bạn gửi "
+            "để cải thiện sản phẩm. Clip AI bắt buộc trả phí, khoảng 0,35 USD mỗi clip 5 giây. "
+            "Google Flow không có API công khai nên app dùng Gemini API của Google."
+        ),
+        "needs": [
+            "Tài khoản Google từ 18 tuổi",
+            "Một Gemini API key từ Google AI Studio",
+            "Thẻ thanh toán và nạp trước (thường từ 5 USD), chỉ khi muốn tạo clip AI",
+        ],
+        "steps": [
+            "Bấm Lấy API key bên dưới, đăng nhập Google và đồng ý điều khoản nếu được hỏi.",
+            "Bấm Create API key, chọn hoặc tạo một project rồi copy key.",
+            "Dán key vào ô bên dưới rồi bấm Kết nối. Bước kiểm tra này không tốn tiền.",
+            "Muốn dùng clip AI: mở Bật thanh toán, tìm project vừa tạo, bấm Set up billing, thêm thẻ và nạp tiền.",
+            "Nên đặt giới hạn chi tiêu trong trang thanh toán của AI Studio để không bị vượt ngân sách.",
+        ],
+        "links": [
+            ("Lấy API key", "https://aistudio.google.com/apikey"),
+            ("Bật thanh toán", "https://aistudio.google.com/projects"),
+            ("Bảng giá", "https://ai.google.dev/gemini-api/docs/pricing"),
+        ],
+        "fields": [("api_key", "API key", True)],
+    },
+    "r2": {
+        "title": "Cloudflare R2 (gửi file từ máy)",
+        "note": (
+            "Meta chỉ nhận video qua một link công khai. App tải video lên kho riêng của bạn và tạo link dùng được 24 giờ. "
+            "Cloudflare có hạn mức miễn phí mỗi tháng, vượt mức mới tính phí."
+        ),
+        "needs": [
+            "Tài khoản Cloudflare (miễn phí) và thẻ thanh toán để bật R2",
+            "Một bucket, để ở chế độ riêng tư",
+            "Account ID, Access Key ID và Secret Access Key",
+        ],
+        "steps": [
+            "Bấm Mở R2 bên dưới, đăng nhập Cloudflare và làm theo hướng dẫn để bật R2.",
+            "Bấm Create bucket, đặt tên (ví dụ duzk-video), giữ vị trí Automatic. Không bật truy cập công khai.",
+            "Quay lại trang R2, ở mục Account Details copy Account ID, rồi bấm Manage cạnh API Tokens.",
+            "Bấm Create Account API token. Chọn quyền Object Read & Write và giới hạn cho đúng bucket vừa tạo.",
+            "Copy Access Key ID và Secret Access Key ngay vì Secret chỉ hiện một lần. Điền đủ bốn ô rồi bấm Kết nối.",
+            "Để file cũ tự xóa: mở bucket > Settings > Object Lifecycle Rules > Add rule, đặt xóa sau 7 ngày.",
+        ],
+        "links": [
+            ("Mở R2", "https://dash.cloudflare.com/?to=/:account/r2/overview"),
+            ("Tài liệu token", "https://developers.cloudflare.com/r2/api/tokens/"),
+            ("Bảng giá", "https://developers.cloudflare.com/r2/pricing/"),
+        ],
+        "fields": [
+            ("account_id", "Account ID", False),
+            ("bucket", "Tên bucket", False),
+            ("access_key", "Access Key ID", False),
+            ("secret_key", "Secret Access Key", True),
+        ],
+    },
+    "ffmpeg": {
+        "title": "ffmpeg (ghép video)",
+        "note": "Phần mềm miễn phí chạy trên máy bạn để ghép ảnh, clip, giọng đọc và phụ đề. Không cần tài khoản hay key.",
+        "needs": ["Windows 10/11 có winget (có sẵn trong App Installer)"],
+        "steps": [
+            "Bấm Start, gõ PowerShell rồi mở lên.",
+            "Bấm Copy lệnh cài bên dưới, dán vào PowerShell, nhấn Enter và chờ cài xong.",
+            "Quay lại đây bấm Kiểm tra. Nếu chưa thấy, đóng app rồi mở lại.",
+        ],
+        "links": [("Trang ffmpeg", "https://ffmpeg.org/download.html#build-windows")],
+        "fields": [],
+    },
     "facebook": {
         "title": "Facebook Page",
         "note": "Chỉ đăng được lên Page. Meta không cho ứng dụng đăng bài lên trang cá nhân.",
@@ -42,7 +118,7 @@ GUIDES: dict[str, dict[str, Any]] = {
     },
     "instagram": {
         "title": "Instagram",
-        "note": "Mỗi bài cần một ảnh JPEG hoặc video có link https công khai. Link trong caption Instagram không bấm được.",
+        "note": "Mỗi bài cần một ảnh JPEG hoặc video. Link trong caption Instagram không bấm được.",
         "needs": [
             "Tài khoản Instagram loại Business hoặc Creator (đổi miễn phí trong cài đặt Instagram)",
             "Một app loại Business trên Meta for Developers",
@@ -93,8 +169,11 @@ GUIDES: dict[str, dict[str, Any]] = {
         ],
     },
     "muse": {
-        "title": "Muse (AI viết bài)",
-        "note": "Muse tính phí theo lượng chữ và có thể chưa mở ở một số quốc gia. Không bắt buộc để đăng bài.",
+        "title": "Muse (tùy chọn)",
+        "note": (
+            "Dùng để viết caption và tạo clip mở đầu thay cho Gemini. Muse có tính phí, clip khoảng 0,40 USD mỗi 5 giây, "
+            "và có thể chưa mở ở một số quốc gia."
+        ),
         "needs": [
             "Tài khoản Meta Model API tại dev.meta.ai",
             "Phương thức thanh toán, nếu tài khoản của bạn được yêu cầu",
@@ -124,21 +203,22 @@ class SocialHubDialog(tk.Toplevel):
         theme_manager: Any,
         *,
         links: list[dict[str, Any]],
-        track_url: Callable[[dict[str, Any], str], str],
+        track_url: Callable[[dict[str, Any], str, str], str],
+        videos: vs.VideoService,
     ) -> None:
         super().__init__(parent)
         self.service = service
         self.store = service.store
         self.theme_manager = theme_manager
-        self._links = {f"{item['name']} ({item['network']})": item for item in links}
-        self._track_url = track_url
+        self.affiliate_links = {f"{item['name']} ({item['network']})": item for item in links}
+        self.track_url = track_url
         self._results: queue.Queue[Callable[[], None]] = queue.Queue()
         self._account_maps: dict[str, dict[str, str]] = {}
         self._threads_state = ""
         self._post_snapshot: list[dict[str, Any]] | None = None
         self._ticks = 0
 
-        self.title("Facebook, Instagram, Threads và Muse")
+        self.title("Video và đăng bài")
         # The app is DPI aware: fonts grow with Windows scaling, so pixel sizes must too.
         self._scale = max(1.0, self.winfo_fpixels("1i") / 96)
         max_width, max_height = self.winfo_screenwidth() - 40, self.winfo_screenheight() - 100
@@ -148,10 +228,10 @@ class SocialHubDialog(tk.Toplevel):
 
         shell = ttk.Frame(self, padding=20)
         shell.pack(fill="both", expand=True)
-        ttk.Label(shell, text="Đăng bài mạng xã hội", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(shell, text="Video và đăng bài", style="Title.TLabel").pack(anchor="w")
         ttk.Label(
             shell,
-            text="Soạn một bài, đăng ngay hoặc hẹn giờ lên các tài khoản của bạn qua API chính thức của Meta.",
+            text="Làm video từ ảnh, clip thật của sản phẩm, duyệt rồi hẹn giờ đăng lên Facebook, Instagram và Threads.",
             style="Subtitle.TLabel",
         ).pack(anchor="w", pady=(2, 14))
 
@@ -163,17 +243,20 @@ class SocialHubDialog(tk.Toplevel):
         self.compose_tab = ttk.Frame(self.notebook, padding=16)
         self.queue_tab = ttk.Frame(self.notebook, padding=16)
         self.connect_tab = ttk.Frame(self.notebook, padding=16)
+        self.videos = VideoTabs(self, videos)
+        self.notebook.add(self.videos.create_tab, text="Làm video")
+        self.notebook.add(self.videos.review_tab, text="Duyệt video")
         self.notebook.add(self.compose_tab, text="Soạn bài")
         self.notebook.add(self.queue_tab, text="Lịch đăng")
+        self.notebook.add(self.videos.result_tab, text="Kết quả")
         self.notebook.add(self.connect_tab, text="Kết nối")
         self._build_compose()
         self._build_queue()
         self._build_connect()
 
         self.refresh_accounts()
-        if not self.store.accounts():
-            self.notebook.select(self.connect_tab)
-            self.status_var.set("Hãy kết nối ít nhất một tài khoản để bắt đầu đăng bài.")
+        if not self.store.accounts() and not self.store.has_credential("gemini"):
+            self.open_guide("gemini", "Kết nối các dịch vụ theo thứ tự ở cột bên trái. Mỗi mục ghi rõ cần gì và lấy ở đâu.")
         self.theme_manager.theme_widget_tree(self)
         self._poll()
 
@@ -219,6 +302,7 @@ class SocialHubDialog(tk.Toplevel):
         self._ticks += 1
         if self._ticks % 5 == 0:
             self._refresh_queue()
+            self.videos.refresh()
         self.after(200, self._poll)
 
     # ---- Compose ----
@@ -254,7 +338,7 @@ class SocialHubDialog(tk.Toplevel):
             row=5, column=0, sticky="w", pady=(10, 14)
         )
 
-        ttk.Label(left, text="Link ảnh hoặc video (https công khai)", style="Card.TLabel").grid(row=6, column=0, sticky="w")
+        ttk.Label(left, text="Ảnh hoặc video: link https công khai, hoặc file trên máy", style="Card.TLabel").grid(row=6, column=0, sticky="w")
         media_row = ttk.Frame(left, style="Surface.TFrame")
         media_row.grid(row=7, column=0, sticky="ew", pady=(6, 14))
         self.media_var = tk.StringVar()
@@ -263,10 +347,11 @@ class SocialHubDialog(tk.Toplevel):
         ttk.Combobox(media_row, textvariable=self.media_type_var, values=["Ảnh", "Video"], state="readonly", width=8).pack(
             side="left", padx=(8, 0)
         )
+        ttk.Button(media_row, text="Chọn file", command=self._pick_media).pack(side="left", padx=(8, 0))
 
         ttk.Label(left, text="Link affiliate", style="Card.TLabel").grid(row=8, column=0, sticky="w")
         self.link_var = tk.StringVar(value=NO_LINK)
-        link_box = ttk.Combobox(left, textvariable=self.link_var, values=[NO_LINK, *self._links], state="readonly")
+        link_box = ttk.Combobox(left, textvariable=self.link_var, values=[NO_LINK, *self.affiliate_links], state="readonly")
         link_box.grid(row=9, column=0, sticky="ew", pady=(6, 4))
         link_box.bind("<<ComboboxSelected>>", lambda _e: self._update_counts())
         ttk.Label(
@@ -326,9 +411,15 @@ class SocialHubDialog(tk.Toplevel):
         self.due_entry.state(["!disabled"] if later else ["disabled"])
         self.submit_button.configure(text="Lên lịch" if later else "Đăng bài")
 
+    def _pick_media(self) -> None:
+        path = filedialog.askopenfilename(parent=self, title="Chọn ảnh hoặc video", filetypes=[("Ảnh và video", MEDIA_PATTERN)])
+        if path:
+            self.media_var.set(path)
+            self.media_type_var.set("Video" if Path(path).suffix.lower() in vs.VIDEO_TYPES else "Ảnh")
+
     def _tracked_link(self, platform: str) -> str:
-        item = self._links.get(self.link_var.get())
-        return self._track_url(item, platform) if item else ""
+        item = self.affiliate_links.get(self.link_var.get())
+        return self.track_url(item, platform, platform) if item else ""
 
     def _final_text(self, platform: str) -> str:
         return sp.compose_text(self.text.get("1.0", "end").strip(), self._tracked_link(platform))
@@ -350,16 +441,25 @@ class SocialHubDialog(tk.Toplevel):
             if self.target_vars[key].get() not in mapping:
                 self.target_vars[key].set(NOT_SELECTED if mapping else "Chưa kết nối")
         for key, button in self.nav_buttons.items():
-            count = len(self.store.accounts(key)) if key != "muse" else int(self.store.has_muse())
-            state = "Chưa kết nối" if not count else ("Đã kết nối" if key == "muse" else f"{count} tài khoản")
-            button.configure(text=f"{GUIDES[key]['title']}\n{state}")
+            if key in sp.PLATFORMS:
+                count = len(self.store.accounts(key))
+                state = f"{count} tài khoản" if count else "Chưa kết nối"
+            elif key == "ffmpeg":
+                state = "Đã cài" if vs.find_ffmpeg() else "Chưa cài"
+            else:
+                ready = self.store.has_muse() if key == "muse" else self.store.has_credential(key)
+                state = "Đã kết nối" if ready else "Chưa kết nối"
+            button.configure(text=f"{GUIDES[key]['title'].split(' (')[0]}\n{state}")
+
+    def open_guide(self, key: str, message: str) -> None:
+        self.notebook.select(self.connect_tab)
+        self._show_guide(key)
+        self.status_var.set(message)
 
     def _write_with_muse(self) -> None:
         api_key, model = self.store.muse()
         if not api_key:
-            self.notebook.select(self.connect_tab)
-            self._show_guide("muse")
-            self.status_var.set("Hãy kết nối Muse trước khi dùng AI viết bài.")
+            self.open_guide("muse", "Hãy kết nối Muse trước khi dùng AI viết bài.")
             return
         if self.text.get("1.0", "end").strip() and not messagebox.askyesno(
             "Thay nội dung?", "Nội dung đang soạn sẽ được thay bằng bài Muse viết. Tiếp tục?", parent=self
@@ -395,8 +495,13 @@ class SocialHubDialog(tk.Toplevel):
                 messagebox.showerror("Sai thời gian", "Giờ hẹn phải ở tương lai.", parent=self)
                 return
 
-        media_url = self.media_var.get().strip()
+        media_url, media_path = self.media_var.get().strip(), ""
         media_type = ("video" if self.media_type_var.get() == "Video" else "image") if media_url else ""
+        if media_url and Path(media_url).is_file():
+            media_url, media_path = "", media_url
+            if not self.store.has_credential("r2"):
+                self.open_guide("r2", "Hãy kết nối Cloudflare R2 để đăng file từ máy, hoặc dùng link https công khai.")
+                return
         posts: list[dict[str, Any]] = []
         for key, label in sp.PLATFORMS.items():
             name = self.target_vars[key].get()
@@ -410,11 +515,12 @@ class SocialHubDialog(tk.Toplevel):
                 "text": self._final_text(key),
                 "link": self._tracked_link(key),
                 "media_url": media_url,
+                "media_path": media_path,
                 "media_type": media_type,
                 "made_with_ai": self.ai_var.get(),
             }
             try:
-                sp.validate_post(key, post["text"], media_url, media_type)
+                sp.validate_post(key, post["text"], media_url, media_type, has_file=bool(media_path))
             except sp.SocialError as exc:
                 messagebox.showerror(label, str(exc), parent=self)
                 return
@@ -551,7 +657,7 @@ class SocialHubDialog(tk.Toplevel):
             widget.bind("<Enter>", lambda _e: self.canvas.bind_all("<MouseWheel>", self._on_wheel))
         holder.bind("<Leave>", lambda _e: self.canvas.unbind_all("<MouseWheel>"))
         self.bind("<Destroy>", lambda e: self.canvas.unbind_all("<MouseWheel>") if e.widget is self else None)
-        self._show_guide("facebook")
+        self._show_guide("gemini")
 
     def _on_wheel(self, event: tk.Event) -> None:
         if self.guide.winfo_height() > self.canvas.winfo_height():
@@ -600,6 +706,13 @@ class SocialHubDialog(tk.Toplevel):
 
         buttons = ttk.Frame(self.guide, style="Surface.TFrame")
         buttons.pack(fill="x", pady=(12, 0))
+        if key == "ffmpeg":
+            ttk.Button(buttons, text="Kiểm tra", style="Accent.TButton", command=self._check_ffmpeg).pack(side="right")
+            ttk.Button(buttons, text="Copy lệnh cài", style="Primary.TButton", command=self._copy_ffmpeg).pack(side="right", padx=(0, 8))
+            ttk.Label(buttons, text=FFMPEG_COMMAND, style="Card.TLabel", font=("Consolas", 11)).pack(side="left")
+            self.guide.update_idletasks()
+            self._fit_guide()
+            return
         connect = ttk.Button(buttons, text="Kết nối", style="Accent.TButton")
         connect.configure(command=lambda: self._connect(key, fields, connect))
         connect.pack(side="right")
@@ -608,7 +721,10 @@ class SocialHubDialog(tk.Toplevel):
                 side="right", padx=(0, 8)
             )
         ttk.Label(
-            buttons, text="Token được Windows mã hóa trên máy này. App secret không được lưu.", style="CardMuted.TLabel"
+            buttons,
+            text="Key được Windows mã hóa, chỉ lưu trên máy này."
+            + (" App secret không được lưu." if key in ("facebook", "threads") else ""),
+            style="CardMuted.TLabel",
         ).pack(side="left")
         self._build_connected_list(key)
         self.guide.update_idletasks()
@@ -618,6 +734,8 @@ class SocialHubDialog(tk.Toplevel):
         rows = [(acc["id"], acc["name"]) for acc in self.store.accounts(key)]
         if key == "muse" and self.store.has_muse():
             rows = [("muse", self.store.muse()[1])]
+        if key in CREDENTIALS and self.store.has_credential(key):
+            rows = [(key, GUIDES[key]["title"].split(" (")[0])]
         if not rows:
             return
         ttk.Label(self.guide, text="Đang kết nối", style="Card.TLabel", font=("Segoe UI Semibold", 11)).pack(anchor="w", pady=(18, 4))
@@ -626,6 +744,16 @@ class SocialHubDialog(tk.Toplevel):
             row.pack(fill="x", pady=3)
             ttk.Label(row, text=name, style="Card.TLabel").pack(side="left")
             ttk.Button(row, text="Ngắt kết nối", command=lambda k=account_key, n=name: self._disconnect(key, k, n)).pack(side="right")
+
+    def _copy_ffmpeg(self) -> None:
+        self.clipboard_clear()
+        self.clipboard_append(FFMPEG_COMMAND)
+        self.status_var.set("Đã copy. Dán vào PowerShell rồi nhấn Enter.")
+
+    def _check_ffmpeg(self) -> None:
+        self.refresh_accounts()
+        found = vs.find_ffmpeg()
+        self.status_var.set(f"Đã thấy ffmpeg: {found}" if found else "Chưa thấy ffmpeg. Nếu vừa cài xong, hãy đóng app rồi mở lại.")
 
     def _open_threads(self, fields: dict[str, tk.StringVar]) -> None:
         app_id, redirect = fields["app_id"].get().strip(), fields["redirect"].get().strip()
@@ -653,6 +781,12 @@ class SocialHubDialog(tk.Toplevel):
                         values["app_id"], values["app_secret"], values["redirect"], values["returned"], state
                     )
                 ]
+            if key == "gemini":
+                self.videos.service.gemini.check(values["api_key"])
+                return []
+            if key == "r2":
+                media_storage.R2Storage(**values).check()
+                return []
             models = client.check_muse(values["token"])
             if models and values["model"] not in models:
                 raise sp.SocialError(f"Key hợp lệ nhưng chưa dùng được {values['model']}. Hãy chọn model khác.")
@@ -661,20 +795,24 @@ class SocialHubDialog(tk.Toplevel):
         def done(accounts: list[dict[str, Any]]) -> None:
             if key == "muse":
                 self.store.set_muse(values["token"], values["model"])
+            if key in CREDENTIALS:
+                self.store.set_credential(key, values)
             for account in accounts:
                 self.store.save_account(account)
             self.refresh_accounts()
             self._show_guide(key)
-            names = ", ".join(account["name"] for account in accounts) or "Muse"
+            names = ", ".join(account["name"] for account in accounts) or GUIDES[key]["title"].split(" (")[0]
             self.status_var.set(f"Đã kết nối {names}.")
 
-        self._run(work, done, button, "Đang kiểm tra với Meta…")
+        self._run(work, done, button, "Đang kiểm tra kết nối…")
 
     def _disconnect(self, key: str, account_key: str, name: str) -> None:
-        if not messagebox.askyesno("Ngắt kết nối", f"Xóa token của {name} khỏi máy này?", parent=self):
+        if not messagebox.askyesno("Ngắt kết nối", f"Xóa key của {name} khỏi máy này?", parent=self):
             return
         if key == "muse":
             self.store.clear_muse()
+        elif key in CREDENTIALS:
+            self.store.clear_credential(key)
         else:
             self.store.remove_account(account_key)
         self.refresh_accounts()
