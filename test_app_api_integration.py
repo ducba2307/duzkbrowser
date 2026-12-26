@@ -706,7 +706,7 @@ class TestSafeWorkflowDialogAndCli(unittest.TestCase):
         self.assertTrue(payload["dry_run"])
         self.assertEqual(payload["client"], "antigravity")
         self.assertEqual(payload["transport"], "stdio")
-        self.assertIn("cloakbrowser", payload["config"]["mcpServers"])
+        self.assertIn("duzkbrowser", payload["config"]["mcpServers"])
 
         with tempfile.TemporaryDirectory() as tmp:
             proc_http = subprocess.run(

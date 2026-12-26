@@ -1,4 +1,4 @@
-"""Social Account Vault & RFC 6238 TOTP 2FA generator for CloakBrowserApp."""
+"""Social Account Vault & RFC 6238 TOTP 2FA generator for DuzkBrowser."""
 
 from __future__ import annotations
 

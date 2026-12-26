@@ -36,8 +36,9 @@ import duzk_engine
 
 
 def _resolve_app_root() -> Path:
-    if os.environ.get("CLOAKBROWSER_APP_DIR"):
-        return Path(os.environ["CLOAKBROWSER_APP_DIR"]).resolve()
+    for env_name in ("DUZK_APP_DIR", "CLOAKBROWSER_APP_DIR"):
+        if os.environ.get(env_name):
+            return Path(os.environ[env_name]).resolve()
 
     base = Path(__file__).resolve().parent
     if (base / "data").exists():
@@ -247,7 +248,7 @@ def protect_secret(value: str) -> str:
     out_blob = DATA_BLOB()
     ok = ctypes.windll.crypt32.CryptProtectData(
         ctypes.byref(in_blob),
-        "CloakBrowser Manager secret",
+        "DuzkBrowser Manager secret",
         None,
         None,
         None,
@@ -2007,7 +2008,7 @@ def fingerprint_consistency_report(profiles: list[dict], proxies: list[dict]) ->
 
 
 def tile_cloak_windows(max_windows: int = 20) -> dict:
-    """Tile visible CloakBrowser top-level windows on the current Windows desktop."""
+    """Tile visible DuzkBrowser top-level windows on the current Windows desktop."""
     if os.name != "nt":
         return {"count": 0, "error": "Tính năng xếp lưới chỉ hỗ trợ Windows."}
     user32 = ctypes.windll.user32
@@ -2275,7 +2276,7 @@ class AppInstanceLock(ProfileLock):
             super().acquire()
         except RuntimeError as exc:
             raise RuntimeError(
-                "CloakBrowser Manager đang mở. Hãy dùng cửa sổ hiện có thay vì chạy thêm một bản."
+                "DuzkBrowser Manager đang mở. Hãy dùng cửa sổ hiện có thay vì chạy thêm một bản."
             ) from exc
 
 
@@ -2332,7 +2333,7 @@ def restore_profile_backup(path: Path, password: str, store: ProfileStore) -> di
 
     payload = path.read_bytes()
     if len(payload) < 33 or payload[:4] != b"CBM1":
-        raise ValueError("File backup không đúng định dạng CloakBrowser Manager.")
+        raise ValueError("File backup không đúng định dạng DuzkBrowser Manager.")
     salt, nonce, encrypted = payload[4:20], payload[20:32], payload[32:]
     key = Scrypt(salt=salt, length=32, n=2**15, r=8, p=1).derive(password.encode("utf-8"))
     try:
@@ -3208,7 +3209,7 @@ def format_cookies_json(cookies: list[dict]) -> str:
 
 
 def format_cookies_netscape(cookies: list[dict]) -> str:
-    lines = ["# Netscape HTTP Cookie File", "# Exported by CloakBrowser Manager"]
+    lines = ["# Netscape HTTP Cookie File", "# Exported by DuzkBrowser Manager"]
     for c in cookies:
         domain = str(c.get("domain", ""))
         if not domain:

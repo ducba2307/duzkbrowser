@@ -28,11 +28,11 @@ if (-not $PythonExe) {
 Write-Host "[1/4] Checking PyInstaller with $PythonExe ..."
 & $PythonExe -m PyInstaller --version | Out-Null
 
-Write-Host "[2/4] Building dist\CloakBrowserManager\CloakBrowserManager.exe ..."
-& $PythonExe -m PyInstaller --noconfirm (Join-Path $Root "CloakBrowserManager.spec")
+Write-Host "[2/4] Building dist\DuzkBrowserManager\DuzkBrowserManager.exe ..."
+& $PythonExe -m PyInstaller --noconfirm (Join-Path $Root "DuzkBrowserManager.spec")
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed ($LASTEXITCODE)" }
 
-$DistDir = Join-Path $Root "dist\CloakBrowserManager"
+$DistDir = Join-Path $Root "dist\DuzkBrowserManager"
 foreach ($privateName in @("data", "backups", "logs", "profiles.json", "proxies.json", "api_config.json")) {
     $leak = Join-Path $DistDir $privateName
     if (Test-Path $leak) {
@@ -41,7 +41,7 @@ foreach ($privateName in @("data", "backups", "logs", "profiles.json", "proxies.
 }
 
 Write-Host "[3/4] Running EXE smoke test ..."
-& (Join-Path $DistDir "CloakBrowserManager.exe") --smoke-test
+& (Join-Path $DistDir "DuzkBrowserManager.exe") --smoke-test
 if ($LASTEXITCODE -ne 0) { throw "EXE smoke test failed ($LASTEXITCODE)" }
 
 if (-not $SkipZip) {
@@ -58,12 +58,12 @@ out_zip = Path(r'$ZipPath')
 with zipfile.ZipFile(out_zip, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
     for item in sorted(dist_dir.rglob('*')):
         if item.is_file():
-            rel = Path('CloakBrowserManager') / item.relative_to(dist_dir)
+            rel = Path('DuzkBrowserManager') / item.relative_to(dist_dir)
             zf.write(item, rel.as_posix())
     for extra in ('README.md', 'CHANGELOG.md', 'requirements.txt'):
         p = Path(r'$Root') / extra
         if p.is_file():
-            zf.write(p, f'CloakBrowserManager/{extra}')
+            zf.write(p, f'DuzkBrowserManager/{extra}')
 print(f'ZIP_CREATED={out_zip} SIZE_MB={out_zip.stat().st_size / (1024*1024):.2f}')
 "
     if ($LASTEXITCODE -ne 0) { throw "ZIP creation failed ($LASTEXITCODE)" }

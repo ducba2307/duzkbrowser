@@ -1,4 +1,4 @@
-"""Reusable Enterprise Tkinter/ttk UI components for CloakBrowserApp."""
+"""Reusable Enterprise Tkinter/ttk UI components for DuzkBrowser."""
 
 from __future__ import annotations
 
@@ -107,7 +107,7 @@ class SidebarNav(ttk.Frame):
         on_select: Callable[[str], None] | None = None,
         active_key: str | None = None,
         collapsed: bool = False,
-        title: str = "CloakBrowser",
+        title: str = "DuzkBrowser",
         expanded_width: int = EXPANDED_WIDTH,
         collapsed_width: int = COLLAPSED_WIDTH,
         on_toggle_collapse: Callable[[bool], None] | None = None,

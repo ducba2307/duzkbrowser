@@ -206,12 +206,12 @@ class TestStandaloneAndHybridBackend(unittest.TestCase):
 
     def test_build_mcp_client_config_formats(self) -> None:
         py_cfg = mcp.build_mcp_client_config(python_exe="C:/Py/python.exe", app_dir="D:/App")
-        self.assertEqual(py_cfg["mcpServers"]["cloakbrowser"]["command"], "C:/Py/python.exe")
+        self.assertEqual(py_cfg["mcpServers"]["duzkbrowser"]["command"], "C:/Py/python.exe")
         with tempfile.TemporaryDirectory() as tmp:
-            fake_exe = Path(tmp) / "CloakBrowserManager.exe"
+            fake_exe = Path(tmp) / "DuzkBrowserManager.exe"
             fake_exe.write_bytes(b"MZ")
             exe_cfg = mcp.build_mcp_client_config(exe_path=str(fake_exe))
-            self.assertEqual(exe_cfg["mcpServers"]["cloakbrowser"]["args"], ["--mcp"])
+            self.assertEqual(exe_cfg["mcpServers"]["duzkbrowser"]["args"], ["--mcp"])
 
 
 class TestCampaignRunnerAndChannelAnalyticsTools(unittest.TestCase):

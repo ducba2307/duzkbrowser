@@ -123,7 +123,7 @@ class LocalAPIDialog(tk.Toplevel):
         mcp_box = ttk.LabelFrame(shell, text="AI Agent — MCP Server (stdio & Streamable HTTP 2026)", padding=10)
         mcp_box.pack(fill="x", pady=(0, 8))
         mcp_cfg = self._build_mcp_config()
-        srv_cfg = mcp_cfg["mcpServers"]["cloakbrowser"]
+        srv_cfg = mcp_cfg["mcpServers"]["duzkbrowser"]
         mcp_cmd_text = f"{srv_cfg['command']} {' '.join(srv_cfg['args'])}"
         self.mcp_cmd_var = tk.StringVar(value=mcp_cmd_text)
         mcp_row = ttk.Frame(mcp_box)

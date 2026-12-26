@@ -1,4 +1,4 @@
-"""Small, dependency-free XLSX reader/writer for CloakBrowser inventory files.
+"""Small, dependency-free XLSX reader/writer for DuzkBrowser inventory files.
 
 Only the first worksheet is read.  The writer intentionally produces plain
 values (no macros, formulas or external links) so imported spreadsheets cannot

@@ -1,6 +1,6 @@
-"""Windows Window Synchronizer for CloakBrowserApp.
+"""Windows Window Synchronizer for DuzkBrowser.
 
-Inspired by GPM Login's Synchronizer: enumerates CloakBrowser top-level windows,
+Inspired by GPM Login's Synchronizer: enumerates DuzkBrowser top-level windows,
 tiles them across the desktop work area, and broadcasts mouse clicks, mouse wheel
 scrolls, and keyboard input from a Master window to Slave windows via Win32 APIs.
 """
@@ -82,7 +82,7 @@ class MSLLHOOKSTRUCT(ctypes.Structure):
 
 @dataclass
 class WindowInfo:
-    """Metadata for a discovered CloakBrowser top-level window."""
+    """Metadata for a discovered DuzkBrowser top-level window."""
 
     hwnd: int
     pid: int
@@ -515,7 +515,7 @@ class WindowSynchronizer:
             self._prev_keys_down.clear()
             self._thread = threading.Thread(
                 target=self._run_loop,
-                name="CloakBrowserSynchronizer",
+                name="DuzkBrowserSynchronizer",
                 daemon=True,
             )
             self._thread.start()

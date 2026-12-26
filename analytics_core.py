@@ -1,4 +1,4 @@
-"""Channel Analytics & KPI Engine for CloakBrowserApp.
+"""Channel Analytics & KPI Engine for DuzkBrowser.
 
 Zero-Tkinter core module for collecting, storing, summarizing, and exporting
 channel KPI metrics across Facebook, TikTok Studio, and YouTube Studio.

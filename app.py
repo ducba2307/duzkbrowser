@@ -25,7 +25,7 @@ import tkinter as tk
 from tkinter import ttk
 
 
-# PyInstaller windowed applications do not have console streams. CloakBrowser
+# PyInstaller windowed applications do not have console streams. DuzkBrowser
 # writes its startup banner directly to stderr, so provide real file-backed
 # sinks before importing or launching the browser engine.
 _WINDOWED_STREAM_SINKS = []
@@ -4422,7 +4422,7 @@ class SynchronizerDialog(tk.Toplevel):
     def _tile_all(self) -> None:
         hwnds = [w.hwnd for w in self.windows]
         if not hwnds:
-            messagebox.showinfo("Chưa có cửa sổ", "Không tìm thấy cửa sổ CloakBrowser đang mở.", parent=self)
+            messagebox.showinfo("Chưa có cửa sổ", "Không tìm thấy cửa sổ DuzkBrowser đang mở.", parent=self)
             return
         placed = synchronizer.tile_windows(hwnds)
         messagebox.showinfo("Đã xếp lưới", f"Đã xếp {len(placed)} cửa sổ.", parent=self)
@@ -6112,7 +6112,7 @@ class CloakManager(tk.Tk):
         self.wait_window(dialog)
 
     def _open_import_template(self) -> None:
-        template = core.EXPORT_ROOT / "mau-nhap-ho-so-cloakbrowser.xlsx"
+        template = core.EXPORT_ROOT / "mau-nhap-ho-so-duzkbrowser.xlsx"
         try:
             if not template.exists():
                 core.create_profile_template_xlsx(template)
@@ -6168,7 +6168,7 @@ class CloakManager(tk.Tk):
         if not self._require("profile.view"):
             return
         core.EXPORT_ROOT.mkdir(parents=True, exist_ok=True)
-        default_name = f"cloakbrowser-profiles-{datetime.now():%Y%m%d-%H%M}.xlsx"
+        default_name = f"duzkbrowser-profiles-{datetime.now():%Y%m%d-%H%M}.xlsx"
         path = filedialog.asksaveasfilename(
             parent=self,
             title="Xuất danh sách hồ sơ",
@@ -8194,7 +8194,7 @@ class CloakManager(tk.Tk):
         if running and not live_port:
             messagebox.showwarning(
                 "Hồ sơ đang mở",
-                "Hồ sơ đang chạy không có debug_port. Hãy đóng hồ sơ hoặc mở bằng CloakBrowser Manager trước khi quét sâu (CDP).",
+                "Hồ sơ đang chạy không có debug_port. Hãy đóng hồ sơ hoặc mở bằng DuzkBrowser Manager trước khi quét sâu (CDP).",
                 parent=self,
             )
             return
@@ -8466,9 +8466,9 @@ class CloakManager(tk.Tk):
             return
         path = str(selected_path) if selected_path else filedialog.askopenfilename(
                 parent=self,
-                title="Chọn backup CloakBrowser Manager",
+                title="Chọn backup DuzkBrowser Manager",
                 initialdir=core.BACKUP_ROOT,
-                filetypes=[("CloakBrowser backup", "*.cbm")],
+                filetypes=[("DuzkBrowser backup", "*.cbm")],
             )
         if not path:
             return
@@ -10294,7 +10294,7 @@ def run_update_center_ui_smoke_test() -> int:
         "version": "146.0.7680.177.5",
         "tier": "free",
         "platform": "windows-x64",
-        "binary_path": r"D:\CloakBrowserData\cache\chromium-146.0.7680.177.5\chrome.exe",
+        "binary_path": r"D:\DuzkBrowserData\cache\chromium-146.0.7680.177.5\chrome.exe",
         "installed": True,
     }
     records = [
@@ -10329,7 +10329,7 @@ def run_data_health_ui_smoke_test() -> int:
         "warnings": 3,
         "repairable": 2,
         "disk_free_gb": 42.5,
-        "latest_snapshot": r"D:\CloakBrowserApp\data\backups\config-snapshots\config-demo.zip",
+        "latest_snapshot": r"D:\DuzkBrowserApp\data\backups\config-snapshots\config-demo.zip",
         "issues": [
             {
                 "severity": "critical",
@@ -10381,7 +10381,7 @@ def run_backup_center_ui_smoke_test() -> int:
             "created_at": now.isoformat(timespec="seconds"),
             "size": 12 * 1024 * 1024,
             "sha256": "A" * 64,
-            "path": r"D:\CloakBrowserApp\data\backups\Facebook-Shop-A-20260728.cbm",
+            "path": r"D:\DuzkBrowserApp\data\backups\Facebook-Shop-A-20260728.cbm",
             "exists": True,
             "status": "indexed",
         },
@@ -10393,7 +10393,7 @@ def run_backup_center_ui_smoke_test() -> int:
             "created_at": "2026-07-10T10:00:00",
             "size": 8 * 1024 * 1024,
             "sha256": "B" * 64,
-            "path": r"D:\CloakBrowserApp\data\backups\Google-Email-A-old.cbm",
+            "path": r"D:\DuzkBrowserApp\data\backups\Google-Email-A-old.cbm",
             "exists": True,
             "status": "indexed",
         },
@@ -10432,7 +10432,7 @@ def run_reliability_ui_smoke_test() -> int:
         lambda: ReliabilityCenterDialog(
             app,
             report,
-            lambda: Path(r"D:\CloakBrowserApp\data\exports\support-demo.zip"),
+            lambda: Path(r"D:\DuzkBrowserApp\data\exports\support-demo.zip"),
         ),
     )
     app.after(30000, app.destroy)

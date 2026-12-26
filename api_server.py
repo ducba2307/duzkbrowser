@@ -1407,7 +1407,7 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
 
 
 class LocalAPIServer:
-    """Lightweight Local REST API server for controlling CloakBrowserApp profiles."""
+    """Lightweight Local REST API server for controlling DuzkBrowser profiles."""
 
     def __init__(
         self,

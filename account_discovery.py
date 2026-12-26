@@ -1,4 +1,4 @@
-"""Offline & CDP Account Discovery for CloakBrowserApp Chromium profiles.
+"""Offline & CDP Account Discovery for DuzkBrowser Chromium profiles.
 
 Scans read-only copies of Chromium profile artifacts (Network/Cookies metadata,
 History titles/URLs, Preferences, and Login Data usernames — never passwords or

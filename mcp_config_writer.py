@@ -28,7 +28,7 @@ SUPPORTED_CLIENTS: tuple[str, ...] = (
 SUPPORTED_TRANSPORTS: tuple[str, ...] = ("stdio", "http")
 
 DEFAULT_SERVER_NAMES: dict[str, str] = {
-    "stdio": "cloakbrowser",
+    "stdio": "duzkbrowser",
     "http": "duzkbrowser-http",
 }
 

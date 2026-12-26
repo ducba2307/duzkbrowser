@@ -1,4 +1,4 @@
-"""Enterprise Dark/Light theme engine and HiDPI helper for CloakBrowserApp."""
+"""Enterprise Dark/Light theme engine and HiDPI helper for DuzkBrowser."""
 
 from __future__ import annotations
 

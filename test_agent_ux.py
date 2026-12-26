@@ -240,7 +240,7 @@ class TestMcpConfigWriter(unittest.TestCase):
 
             exe_entry = mcp_config_writer.build_mcp_entry(
                 "stdio",
-                exe_path=str(Path(tmp) / "CloakBrowserManager.exe"),
+                exe_path=str(Path(tmp) / "DuzkBrowserManager.exe"),
             )
             self.assertEqual(exe_entry["args"], ["--mcp"])
 
@@ -278,7 +278,7 @@ class TestMcpConfigWriter(unittest.TestCase):
             self.assertTrue(dry_res["ok"])
             self.assertTrue(dry_res["dry_run"])
             self.assertFalse(target.exists())
-            self.assertIn("cloakbrowser", dry_res["config"]["mcpServers"])
+            self.assertIn("duzkbrowser", dry_res["config"]["mcpServers"])
 
             # Existing config with extra top-level keys & other MCP servers
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -300,7 +300,7 @@ class TestMcpConfigWriter(unittest.TestCase):
             )
             self.assertTrue(res["ok"])
             self.assertFalse(res["dry_run"])
-            self.assertEqual(res["server_name"], "cloakbrowser")
+            self.assertEqual(res["server_name"], "duzkbrowser")
             bak_path = target.with_name("mcp_config.json.bak")
             self.assertEqual(res["backup_path"], str(bak_path))
             self.assertTrue(bak_path.is_file())
@@ -309,7 +309,7 @@ class TestMcpConfigWriter(unittest.TestCase):
             written = json.loads(target.read_text(encoding="utf-8"))
             self.assertEqual(written["theme"], "dark")
             self.assertIn("filesystem", written["mcpServers"])
-            self.assertIn("cloakbrowser", written["mcpServers"])
+            self.assertIn("duzkbrowser", written["mcpServers"])
 
             # Also write Streamable HTTP entry alongside stdio without clobbering
             res_http = mcp_config_writer.write_mcp_client_config(
@@ -322,7 +322,7 @@ class TestMcpConfigWriter(unittest.TestCase):
             self.assertEqual(res_http["server_name"], "duzkbrowser-http")
             written_both = json.loads(target.read_text(encoding="utf-8"))
             self.assertIn("filesystem", written_both["mcpServers"])
-            self.assertIn("cloakbrowser", written_both["mcpServers"])
+            self.assertIn("duzkbrowser", written_both["mcpServers"])
             self.assertEqual(written_both["mcpServers"]["duzkbrowser-http"]["type"], "http")
             self.assertEqual(
                 written_both["mcpServers"]["duzkbrowser-http"]["headers"]["Authorization"],
@@ -389,7 +389,7 @@ class TestLocalApiDialogAgentUx(unittest.TestCase):
                     res1 = dlg._install_mcp_to_client(target_path=ag_target, show_dialog=False)
                     self.assertIsNotNone(res1)
                     ag_data = json.loads(ag_target.read_text(encoding="utf-8"))
-                    self.assertIn("cloakbrowser", ag_data["mcpServers"])
+                    self.assertIn("duzkbrowser", ag_data["mcpServers"])
 
                     # 1-click install Project .mcp.json with HTTP transport
                     proj_dir = tmp_dir / "proj"

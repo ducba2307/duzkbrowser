@@ -1,4 +1,4 @@
-"""End-to-End Encrypted Cloud/Folder Sync for CloakBrowserApp."""
+"""End-to-End Encrypted Cloud/Folder Sync for DuzkBrowser."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from typing import Any, Callable
 SYNC_MAGIC = b"CBMSYNC1"
 SYNC_SALT_LEN = 16
 SYNC_NONCE_LEN = 12
-DEFAULT_BUNDLE_NAME = "cloakbrowser-sync.cbmsync"
+DEFAULT_BUNDLE_NAME = "duzkbrowser-sync.cbmsync"
 
 
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
@@ -233,7 +233,7 @@ def import_e2e_sync_bundle(
     blob = src.read_bytes()
     header_len = len(SYNC_MAGIC) + SYNC_SALT_LEN + SYNC_NONCE_LEN
     if len(blob) <= header_len or blob[: len(SYNC_MAGIC)] != SYNC_MAGIC:
-        raise ValueError("File đồng bộ không đúng định dạng CloakBrowser E2E Sync.")
+        raise ValueError("File đồng bộ không đúng định dạng DuzkBrowser E2E Sync.")
 
     salt_start = len(SYNC_MAGIC)
     nonce_start = salt_start + SYNC_SALT_LEN

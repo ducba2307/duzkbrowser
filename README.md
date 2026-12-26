@@ -18,7 +18,7 @@
 - **Báo cáo KPI Kênh** (`analytics_core.py`): Thu thập số liệu via network-intercept/CDP, tính delta tăng/giảm, phát hiện biến động follower/view và xuất CSV/XLSX.
 
 ### 3. AI Agent Native: 53 MCP Tools & REST API v2 (`127.0.0.1:19995`)
-- **MCP Server (53 tools)** ([cloak_mcp_server.py](cloak_mcp_server.py)): Hỗ trợ cả `stdio` (`python app.py --mcp` / `CloakBrowserManager.exe --mcp`) và Streamable HTTP (`POST /mcp`, tương thích spec `2025-06-18` / `2026-07-28`), MCP Resources, 5 Prompts, ARIA `[eN]` snapshots, highlight refs, live CDP action recorder, 1-click cài cấu hình MCP cho Antigravity / Cursor / Claude Desktop / Claude Code (`mcp_config_writer.py`).
+- **MCP Server (53 tools)** ([cloak_mcp_server.py](cloak_mcp_server.py)): Hỗ trợ cả `stdio` (`python app.py --mcp` / `DuzkBrowserManager.exe --mcp`) và Streamable HTTP (`POST /mcp`, tương thích spec `2025-06-18` / `2026-07-28`), MCP Resources, 5 Prompts, ARIA `[eN]` snapshots, highlight refs, live CDP action recorder, 1-click cài cấu hình MCP cho Antigravity / Cursor / Claude Desktop / Claude Code (`mcp_config_writer.py`).
 - **Local REST API v1/v2** ([api_server.py](api_server.py)): Xác thực Bearer Token, đối xứng 100% schema (`GET /api/v2/schema`), hỗ trợ đầy đủ CRUD hồ sơ, OTP 2FA, cookies, proxy sticky, sync platform, `POST /api/v2/profiles/diversify-fingerprints`, schedules, analytics và campaign runner.
 
 ### 4. Làm video affiliate và đăng Facebook Page, Instagram, Threads

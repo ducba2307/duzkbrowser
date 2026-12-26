@@ -174,7 +174,7 @@ def recovery_code_hash(code: str) -> str:
 
 
 def totp_uri(secret: str, username: str) -> str:
-    issuer = "CloakBrowser Manager Internal"
+    issuer = "DuzkBrowser Manager Internal"
     return (
         f"otpauth://totp/{quote(issuer)}:{quote(username)}"
         f"?secret={secret}&issuer={quote(issuer)}&digits=6&period=30"

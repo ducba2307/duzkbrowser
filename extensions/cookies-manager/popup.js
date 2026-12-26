@@ -125,7 +125,7 @@ function downloadText(filename, content, mime = "text/plain") {
 }
 
 function toNetscape(cookies) {
-  const lines = ["# Netscape HTTP Cookie File", "# Exported by CloakBrowser Cookies Manager"];
+  const lines = ["# Netscape HTTP Cookie File", "# Exported by DuzkBrowser Cookies Manager"];
   for (const c of cookies) {
     const includeSub = c.domain.startsWith(".") ? "TRUE" : "FALSE";
     const secure = c.secure ? "TRUE" : "FALSE";

@@ -1,11 +1,11 @@
-"""Zero-dependency MCP (Model Context Protocol) stdio server for CloakBrowserApp.
+"""Zero-dependency MCP (Model Context Protocol) stdio server for DuzkBrowser.
 
 Supports Hybrid operation:
-- When the CloakBrowser Manager GUI is running (LocalAPIServer on 127.0.0.1),
+- When the DuzkBrowser Manager GUI is running (LocalAPIServer on 127.0.0.1),
   routes lifecycle and store operations over HTTP Bearer API (bypassing system
   HTTP proxies for loopback) so GUI and AI agents share live sessions.
 - When the GUI is closed, falls back transparently to direct ProfileStore,
-  ProxyStore, ContentStore, AffiliateLinkStore, and standalone CloakBrowser
+  ProxyStore, ContentStore, AffiliateLinkStore, and standalone DuzkBrowser
   subprocesses with --remote-debugging-port enabled.
 - Connects directly via Playwright CDP for fast token-efficient DOM snapshots,
   JS evaluation, element interaction, tab control, synchronous workflows, and
@@ -125,12 +125,12 @@ def _serialize_profile_for_mcp(profile: dict[str, Any], *, include_secrets: bool
 
 
 class StandaloneBrowserManager:
-    """Manages CloakBrowser child processes when GUI LocalAPIServer is offline.
+    """Manages DuzkBrowser child processes when GUI LocalAPIServer is offline.
 
     Thread-safe and fail-closed on proxy misconfiguration:
     - Profiles without proxy launch via raw Chromium binary subprocess.
     - Unauthenticated proxies pass ``--proxy-server=<server>`` directly.
-    - Authenticated proxies launch via ``cloakbrowser.launch_persistent_context``
+    - Authenticated proxies launch via ``duzk_engine.launcher``
       on a background daemon thread exposing ``--remote-debugging-port``.
     """
 
@@ -2857,12 +2857,12 @@ def _tool_definitions() -> list[dict[str, Any]]:
     return [
         {
             "name": "health_check",
-            "description": "Check CloakBrowser Manager mode (gui_api vs standalone), active profiles, and Chromium binary readiness.",
+            "description": "Check DuzkBrowser Manager mode (gui_api vs standalone), active profiles, and Chromium binary readiness.",
             "inputSchema": {"type": "object", "properties": {}},
         },
         {
             "name": "find_profiles",
-            "description": "Search and filter CloakBrowser profiles by name, logged-in account (email/@handle/FB UID), platform, group, or running status.",
+            "description": "Search and filter DuzkBrowser profiles by name, logged-in account (email/@handle/FB UID), platform, group, or running status.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2994,7 +2994,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
         },
         {
             "name": "start_profile",
-            "description": "Launch a CloakBrowser profile with its fixed fingerprint seed and return debug_port and ws_endpoint for Playwright/CDP.",
+            "description": "Launch a DuzkBrowser profile with its fixed fingerprint seed and return debug_port and ws_endpoint for Playwright/CDP.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -4495,7 +4495,7 @@ class McpStdioServer:
                         "content": {
                             "type": "text",
                             "text": (
-                                f"Find the CloakBrowser profile matching '{acc}' using `find_profiles`, "
+                                f"Find the DuzkBrowser profile matching '{acc}' using `find_profiles`, "
                                 "launch it with `start_profile`, then call `browser_snapshot` to report the current page."
                             ),
                         },
@@ -4817,7 +4817,7 @@ def build_mcp_client_config(
         }
     return {
         "mcpServers": {
-            "cloakbrowser": server_entry,
+            "duzkbrowser": server_entry,
         }
     }
 

@@ -1,4 +1,4 @@
-"""Creator Operations Engine for CloakBrowserApp.
+"""Creator Operations Engine for DuzkBrowser.
 
 Covers 4 core workflows for managing Facebook, TikTok, YouTube, Content, and Affiliate ops:
 1. Auto-Warmup Daily Scheduler, Warmup Log Store, Checkpoint/Restriction Detector,
