@@ -2092,7 +2092,7 @@ def preflight_profile(
         bin_ver = str(binary.get("core_version") or binary.get("version") or "").strip()
         prof_brand = str(profile.get("fp_brand") or "").strip().lower()
         prof_brand_ver = str(profile.get("fp_brand_version") or "").strip()
-        if bin_ver and prof_brand_ver and prof_brand_ver.lower() != "auto" and prof_brand not in ("chrome", "edge"):
+        if bin_ver and prof_brand_ver and prof_brand_ver.lower() != "auto" and prof_brand in ("", "chrome", "edge"):
             bin_head = bin_ver.split(".", 1)[0]
             prof_head = prof_brand_ver.split(".", 1)[0]
             if bin_head.isdigit() and prof_head.isdigit() and abs(int(bin_head) - int(prof_head)) >= 4:

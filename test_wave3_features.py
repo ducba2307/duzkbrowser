@@ -310,6 +310,24 @@ class TestHealthPreflightAndImeSync(unittest.TestCase):
             self.assertIn("brand_version_drift", pre_codes)
             self.assertIn("missing_fonts_dir", pre_codes)
 
+            # Chrome/Edge major drift triggers warning, while Opera/Brave independent versions do not
+            chrome_stale = {**core.default_profile(), "id": "c1", "fingerprint_seed": 11111, "fp_brand": "Chrome", "fp_brand_version": "130.0.0.0"}
+            opera_valid = {**core.default_profile(), "id": "o1", "fingerprint_seed": 11112, "fp_brand": "Opera", "fp_brand_version": "131.0.5920.41"}
+            brave_valid = {**core.default_profile(), "id": "b1", "fingerprint_seed": 11113, "fp_brand": "Brave", "fp_brand_version": "1.90.146"}
+            sys_150 = {"binary": {"installed": True, "version": "158.0.8127.107", "core_version": "150.0.7871.186"}, "disk_free_gb": 50}
+            self.assertIn(
+                "brand_version_drift",
+                {i["code"] for i in core.preflight_profile(chrome_stale, [], [], system_info=sys_150)["issues"]},
+            )
+            self.assertNotIn(
+                "brand_version_drift",
+                {i["code"] for i in core.preflight_profile(opera_valid, [], [], system_info=sys_150)["issues"]},
+            )
+            self.assertNotIn(
+                "brand_version_drift",
+                {i["code"] for i in core.preflight_profile(brave_valid, [], [], system_info=sys_150)["issues"]},
+            )
+
     def test_synchronizer_emits_multi_char_unicode_output(self) -> None:
         sync = synchronizer.WindowSynchronizer()
         fake_user32 = MagicMock()
