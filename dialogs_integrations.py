@@ -12,11 +12,14 @@ import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
+import urllib.error
+import urllib.request
 
 import api_server
 import cloak_mcp_server
 import extensions_core
 import manager_core as core
+import mcp_config_writer
 import sync_core
 import ui_theme
 
@@ -38,6 +41,13 @@ def _theme_dialog(dialog: tk.Toplevel) -> None:
 
 
 class LocalAPIDialog(tk.Toplevel):
+    _MCP_CLIENT_OPTIONS: tuple[tuple[str, str], ...] = (
+        ("Antigravity", "antigravity"),
+        ("Cursor", "cursor"),
+        ("Claude Desktop", "claude_desktop"),
+        ("Project .mcp.json", "claude_code"),
+    )
+
     def __init__(self, parent, get_server_fn, start_fn, stop_fn):
         super().__init__(parent)
         self.get_server_fn = get_server_fn
@@ -45,18 +55,25 @@ class LocalAPIDialog(tk.Toplevel):
         self.stop_fn = stop_fn
         self.api_cfg = core.load_api_config()
         self.title("Local REST API & AI Agent (MCP)")
-        self.geometry("680x680")
-        self.resizable(False, False)
+        self.geometry("740x780")
+        self.minsize(680, 680)
+        self.resizable(True, True)
         self.transient(parent)
 
         shell = ttk.Frame(self, padding=18)
         shell.pack(fill="both", expand=True)
+
+        # Pack bottom footer BEFORE expandable endpoints box so action buttons never clip
+        footer = ttk.Frame(shell)
+        footer.pack(side="bottom", fill="x", pady=(10, 0))
+        ttk.Button(footer, text="Đóng", command=self.destroy).pack(side="right")
+
         ttk.Label(shell, text="Local REST API & AI Agent (MCP)", style="Section.TLabel").pack(anchor="w")
         ttk.Label(
             shell,
             text="Kết nối AI Agents (Antigravity, Claude, Cursor, Playwright, n8n) qua MCP Server hoặc HTTP Bearer Token.",
             style="Muted.TLabel",
-            wraplength=600,
+            wraplength=680,
         ).pack(anchor="w", pady=(4, 10))
 
         form = ttk.Frame(shell)
@@ -129,10 +146,81 @@ class LocalAPIDialog(tk.Toplevel):
             text="Sao chép MCP HTTP (JSON)",
             command=self._copy_mcp_http_config,
         ).pack(side="left", padx=(8, 0))
+
+        install_row = ttk.Frame(mcp_box)
+        install_row.pack(fill="x", pady=(8, 0))
+        ttk.Label(install_row, text="Client:").pack(side="left")
+        self.mcp_client_var = tk.StringVar(value=self._MCP_CLIENT_OPTIONS[0][0])
+        self.mcp_client_combo = ttk.Combobox(
+            install_row,
+            textvariable=self.mcp_client_var,
+            values=[lbl for lbl, _ in self._MCP_CLIENT_OPTIONS],
+            state="readonly",
+            width=18,
+        )
+        self.mcp_client_combo.pack(side="left", padx=(6, 8))
+        ttk.Label(install_row, text="Transport:").pack(side="left")
+        self.mcp_transport_var = tk.StringVar(value="stdio")
+        self.mcp_transport_combo = ttk.Combobox(
+            install_row,
+            textvariable=self.mcp_transport_var,
+            values=["stdio", "http"],
+            state="readonly",
+            width=8,
+        )
+        self.mcp_transport_combo.pack(side="left", padx=(6, 8))
+        self.install_mcp_btn = ttk.Button(
+            install_row,
+            text="Cài đặt MCP vào Client",
+            style="Primary.TButton",
+            command=self._install_mcp_to_client,
+        )
+        self.install_mcp_btn.pack(side="left")
+
+        self.mcp_target_path_var = tk.StringVar()
+        ttk.Label(mcp_box, textvariable=self.mcp_target_path_var, style="Muted.TLabel").pack(anchor="w", pady=(4, 0))
+        self.mcp_client_var.trace_add("write", lambda *_args: self._update_mcp_target_preview())
+        self.mcp_transport_var.trace_add("write", lambda *_args: self._update_mcp_target_preview())
+        self._update_mcp_target_preview()
+
         ttk.Label(
             mcp_box,
             text="Hỗ trợ MCP 2026-07-28 (ARIA [eN], x-ref, Tasks bất đồng bộ, outputSchema) qua stdio hoặc POST/GET /mcp.",
             style="Muted.TLabel",
+        ).pack(anchor="w", pady=(4, 0))
+
+        pair_box = ttk.LabelFrame(shell, text="Ghép đôi Affiliate Clipper Extension (6 số)", padding=10)
+        pair_box.pack(fill="x", pady=(0, 8))
+        pair_row = ttk.Frame(pair_box)
+        pair_row.pack(fill="x")
+        self.pair_btn = ttk.Button(
+            pair_row,
+            text="Tạo mã ghép đôi Clipper (6 số)",
+            style="Accent.TButton",
+            command=self._generate_clipper_pair_code,
+        )
+        self.pair_btn.pack(side="left")
+        self.pair_code_var = tk.StringVar(value="------")
+        ttk.Entry(
+            pair_row,
+            textvariable=self.pair_code_var,
+            state="readonly",
+            width=10,
+            justify="center",
+            font=("Consolas", 11, "bold"),
+        ).pack(side="left", padx=(8, 6))
+        ttk.Button(pair_row, text="Sao chép mã", command=self._copy_pair_code).pack(side="left")
+        ttk.Button(
+            pair_row,
+            text="Sao chép JSON ghép đôi",
+            command=self._copy_clipper_pairing_json,
+        ).pack(side="left", padx=(6, 0))
+        self.pair_status_var = tk.StringVar()
+        ttk.Label(
+            pair_box,
+            textvariable=self.pair_status_var,
+            style="Muted.TLabel",
+            wraplength=670,
         ).pack(anchor="w", pady=(6, 0))
 
         endpoints_text = (
@@ -147,15 +235,14 @@ class LocalAPIDialog(tk.Toplevel):
             "  GET/PATCH/DELETE /api/v2/profiles/<id>  |  POST /api/v2/profiles/<id>/clone\n"
             "  POST /api/v2/profiles/scan-accounts     |  GET  /api/v2/profiles/<id>/otp\n"
             "  POST /api/v1/profiles/<id>/start        |  POST /api/v1/profiles/<id>/stop\n"
-            "  POST /api/v2/profiles/<id>/workflow-sync |  POST /api/v2/affiliate/clip\n"
+            "  POST /api/v2/profiles/<id>/workflow-sync |  POST /api/v2/affiliate/clip | /pair-code\n"
             "  GET/POST /api/v1/profiles/<id>/cookies  |  GET/POST /api/v2/proxies"
         )
-        box = tk.Text(shell, height=11, font=("Consolas", 9), wrap="word")
+        box = tk.Text(shell, height=6, font=("Consolas", 9), wrap="word")
         box.pack(fill="both", expand=True)
         box.insert("1.0", endpoints_text)
         box.configure(state="disabled")
 
-        ttk.Button(shell, text="Đóng", command=self.destroy).pack(anchor="e", pady=(10, 0))
         _theme_dialog(self)
         self._refresh()
 
@@ -193,6 +280,10 @@ class LocalAPIDialog(tk.Toplevel):
             self.mcp_http_url_var.set(f"{srv.base_url}/mcp")
             self.toggle_btn.configure(text="Tắt API")
             self.port_entry.configure(state="disabled")
+            if self.pair_code_var.get() == "------":
+                self.pair_status_var.set(
+                    "Local API đang chạy — bấm 'Tạo mã ghép đôi Clipper (6 số)' hoặc dùng 'Sao chép JSON ghép đôi'."
+                )
         else:
             port_text = self.port_var.get().strip() or str(api_server.DEFAULT_PORT)
             base_u = f"http://{api_server.DEFAULT_HOST}:{port_text}"
@@ -201,6 +292,10 @@ class LocalAPIDialog(tk.Toplevel):
             self.mcp_http_url_var.set(f"{base_u}/mcp")
             self.toggle_btn.configure(text="Bật API")
             self.port_entry.configure(state="normal")
+            self.pair_code_var.set("------")
+            self.pair_status_var.set(
+                "Local API đang tắt — hãy bấm 'Bật API' để tạo mã ghép đôi 6 số, hoặc dùng 'Sao chép JSON ghép đôi'."
+            )
 
     def _toggle(self) -> None:
         srv = self.get_server_fn()
@@ -260,6 +355,151 @@ class LocalAPIDialog(tk.Toplevel):
         self.clipboard_append(payload)
         self.update_idletasks()
         self.status_var.set("Đã sao chép cấu hình MCP Streamable HTTP (JSON) vào clipboard!")
+
+    def _selected_mcp_client_id(self) -> tuple[str, str]:
+        raw = self.mcp_client_var.get().strip()
+        label_map = {lbl.lower(): (lbl, cid) for lbl, cid in self._MCP_CLIENT_OPTIONS}
+        if raw.lower() in label_map:
+            return label_map[raw.lower()]
+        cid = mcp_config_writer.normalize_client_name(raw)
+        rev_map = {c: lbl for lbl, c in self._MCP_CLIENT_OPTIONS}
+        return rev_map.get(cid, cid), cid
+
+    def _update_mcp_target_preview(self) -> None:
+        try:
+            _label, cid = self._selected_mcp_client_id()
+            transport = mcp_config_writer.normalize_transport(self.mcp_transport_var.get())
+            target = mcp_config_writer.resolve_client_config_path(cid)
+            srv_name = mcp_config_writer.default_server_name(transport)
+            self.mcp_target_path_var.set(f"Đích ghi: {target}  (mcpServers.{srv_name})")
+        except Exception as exc:
+            self.mcp_target_path_var.set(f"Đích ghi: {exc}")
+
+    def _install_mcp_to_client(
+        self,
+        *,
+        workspace_dir=None,
+        target_path=None,
+        dry_run: bool = False,
+        show_dialog: bool = True,
+    ) -> dict | None:
+        try:
+            label, client_id = self._selected_mcp_client_id()
+            transport = mcp_config_writer.normalize_transport(self.mcp_transport_var.get())
+            kwargs: dict = {
+                "transport": transport,
+                "target_path": target_path,
+                "workspace_dir": workspace_dir,
+                "dry_run": dry_run,
+            }
+            if transport == "stdio":
+                if getattr(sys, "frozen", False):
+                    kwargs["exe_path"] = sys.executable
+                else:
+                    kwargs["python_exe"] = sys.executable
+                    kwargs["app_dir"] = str(core.APP_ROOT)
+            else:
+                kwargs["url"] = self.mcp_http_url_var.get().strip()
+                kwargs["token"] = self.token_var.get().strip()
+            res = mcp_config_writer.write_mcp_client_config(client_id, **kwargs)
+        except Exception as exc:
+            if show_dialog:
+                messagebox.showerror("Cài đặt MCP thất bại", str(exc), parent=self)
+            self.status_var.set(f"Lỗi cài MCP: {exc}")
+            return None
+
+        bak_msg = f"\nBackup cũ: {res['backup_path']}" if res.get("backup_path") else ""
+        self.status_var.set(f"Đã cài MCP ({res['transport']}) cho {label}: {res['path']}")
+        if show_dialog:
+            messagebox.showinfo(
+                "Đã cài đặt MCP vào Client",
+                f"Client: {label} ({res['transport']})\n"
+                f"Server key: mcpServers.{res['server_name']}\n"
+                f"File: {res['path']}{bak_msg}",
+                parent=self,
+            )
+        return res
+
+    def _build_clipper_pairing_json(self) -> dict[str, str]:
+        base_url = self.url_var.get().strip() or f"http://{api_server.DEFAULT_HOST}:{api_server.DEFAULT_PORT}"
+        return {
+            "hubUrl": base_url.rstrip("/"),
+            "extensionToken": self.token_var.get().strip(),
+        }
+
+    def _copy_pair_code(self) -> None:
+        code = self.pair_code_var.get().strip()
+        if not code or set(code) == {"-"}:
+            self.pair_status_var.set("Chưa có mã ghép đôi 6 số — hãy bật Local API và bấm 'Tạo mã ghép đôi Clipper (6 số)'.")
+            return
+        self.clipboard_clear()
+        self.clipboard_append(code)
+        self.update_idletasks()
+        self.status_var.set(f"Đã sao chép mã ghép đôi {code} vào clipboard!")
+
+    def _copy_clipper_pairing_json(self) -> None:
+        payload = json.dumps(self._build_clipper_pairing_json(), ensure_ascii=False, indent=2)
+        self.clipboard_clear()
+        self.clipboard_append(payload)
+        self.update_idletasks()
+        self.pair_status_var.set("Đã sao chép JSON ghép đôi (hubUrl + extensionToken) — dán vào Extension Affiliate Clipper.")
+        self.status_var.set("Đã sao chép JSON ghép đôi Affiliate Clipper vào clipboard!")
+
+    def _generate_clipper_pair_code(self) -> str | None:
+        srv = self.get_server_fn()
+        if not (srv and srv.is_running()):
+            self.pair_code_var.set("------")
+            msg = "Local API đang tắt — hãy bấm 'Bật API' để tạo mã ghép đôi 6 số, hoặc dùng 'Sao chép JSON ghép đôi'."
+            self.pair_status_var.set(msg)
+            self.status_var.set(msg)
+            return None
+
+        base_url = str(getattr(srv, "base_url", "") or self.url_var.get()).rstrip("/")
+        token = self.token_var.get().strip()
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        req = urllib.request.Request(
+            f"{base_url}/api/v2/affiliate/pair-code",
+            data=b"{}",
+            headers=headers,
+            method="POST",
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=2.5) as resp:
+                raw = resp.read().decode("utf-8", errors="ignore")
+                data = json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as exc:
+            self.pair_code_var.set("------")
+            if exc.code in (404, 405, 501):
+                msg = "Endpoint /api/v2/affiliate/pair-code chưa sẵn sàng trên server hiện tại — dùng 'Sao chép JSON ghép đôi' thay thế."
+            else:
+                msg = f"Không tạo được mã ghép đôi (HTTP {exc.code}) — dùng 'Sao chép JSON ghép đôi' thay thế."
+            self.pair_status_var.set(msg)
+            self.status_var.set(msg)
+            return None
+        except Exception as exc:
+            self.pair_code_var.set("------")
+            msg = f"Không kết nối được /api/v2/affiliate/pair-code ({exc}) — dùng 'Sao chép JSON ghép đôi' thay thế."
+            self.pair_status_var.set(msg)
+            self.status_var.set(msg)
+            return None
+
+        code = str(data.get("code") or data.get("pin") or data.get("pair_code") or "").strip()
+        if not code:
+            self.pair_code_var.set("------")
+            msg = "Server không trả về mã ghép đôi hợp lệ — dùng 'Sao chép JSON ghép đôi' thay thế."
+            self.pair_status_var.set(msg)
+            return None
+        try:
+            ttl = int(data.get("expires_in") or data.get("ttl_seconds") or 120)
+        except (TypeError, ValueError):
+            ttl = 120
+        self.pair_code_var.set(code)
+        self.pair_status_var.set(f"Mã ghép đôi Clipper: {code} (hết hạn sau {ttl}s) — nhập vào popup Extension.")
+        self.status_var.set(f"Đã tạo mã ghép đôi Clipper: {code}")
+        return code
 
 
 

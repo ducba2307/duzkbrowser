@@ -15,6 +15,7 @@ import threading
 import time
 import traceback
 import uuid
+import urllib.parse
 import urllib.request
 import zipfile
 from datetime import datetime
@@ -38,12 +39,14 @@ import account_discovery
 import account_vault
 import analytics_core
 import api_server
+import automation_scheduler
 import cloak_mcp_server
 import content_affiliate
 import creator_ops
 import extensions_core
 import fingerprint_pool
 import manager_core as core
+import mcp_config_writer
 import sync_core
 import synchronizer
 import team_core as team
@@ -1660,8 +1663,8 @@ class ProfileDialog(tk.Toplevel):
         self.proxy_store = proxy_store
         self.result: dict | None = None
         self.title("Thêm hồ sơ" if profile is None else "Sửa hồ sơ")
-        self.geometry("760x700")
-        self.minsize(700, 620)
+        self.geometry("780x770")
+        self.minsize(720, 660)
         self.transient(parent)
         self.grab_set()
 
@@ -1693,6 +1696,13 @@ class ProfileDialog(tk.Toplevel):
         self.fp_brand_var = tk.StringVar(value=str(initial.get("fp_brand") or ""))
         self.fp_brand_version_var = tk.StringVar(value=str(initial.get("fp_brand_version") or ""))
         self.fp_platform_version_var = tk.StringVar(value=str(initial.get("fp_platform_version") or ""))
+        self.fp_dpr_var = tk.StringVar(value=str(initial.get("fp_dpr") or ""))
+        self.fp_taskbar_h_var = tk.StringVar(value=str(initial.get("fp_taskbar_height") or ""))
+        self.fp_storage_quota_var = tk.StringVar(value=str(initial.get("fp_storage_quota") or ""))
+        self.fp_color_scheme_var = tk.StringVar(value=str(initial.get("fp_color_scheme") or "auto"))
+        self.fp_webrtc_policy_var = tk.StringVar(value=str(initial.get("fp_webrtc_policy") or "default"))
+        self.fp_fonts_dir_var = tk.StringVar(value=str(initial.get("fp_fonts_dir") or initial.get("fonts_dir") or ""))
+        self.fp_accept_lang_var = tk.StringVar(value=str(initial.get("fp_accept_lang") or ""))
         self.device_mode_var = tk.StringVar(value=str(initial.get("device_mode") or "desktop"))
         self.mobile_preset_var = tk.StringVar(value=str(initial.get("mobile_preset") or ""))
         self.preset_choice_var = tk.StringVar(value="")
@@ -1822,8 +1832,9 @@ class ProfileDialog(tk.Toplevel):
         ttk.Label(tab_fp, text="Hệ điều hành").grid(row=1, column=0, sticky="w", padx=(0, 14), pady=4)
         persona_frame = ttk.Frame(tab_fp)
         persona_frame.grid(row=1, column=1, sticky="w", pady=4)
-        ttk.Radiobutton(persona_frame, text="Windows", value="windows", variable=self.persona_var, command=self._check_uniqueness).pack(side="left", padx=(0, 14))
-        ttk.Radiobutton(persona_frame, text="macOS", value="macos", variable=self.persona_var, command=self._check_uniqueness).pack(side="left", padx=(0, 18))
+        ttk.Radiobutton(persona_frame, text="Windows", value="windows", variable=self.persona_var, command=self._check_uniqueness).pack(side="left", padx=(0, 12))
+        ttk.Radiobutton(persona_frame, text="macOS", value="macos", variable=self.persona_var, command=self._check_uniqueness).pack(side="left", padx=(0, 12))
+        ttk.Radiobutton(persona_frame, text="Linux", value="linux", variable=self.persona_var, command=self._check_uniqueness).pack(side="left", padx=(0, 16))
         ttk.Label(persona_frame, text="Chế độ thiết bị:").pack(side="left", padx=(0, 6))
         mode_cb = ttk.Combobox(
             persona_frame,
@@ -1917,6 +1928,47 @@ class ProfileDialog(tk.Toplevel):
         ttk.Label(hw_frame, text="Screen Height:").grid(row=2, column=2, sticky="w", padx=(0, 6), pady=3)
         ttk.Entry(hw_frame, textvariable=self.fp_screen_h_var, width=10).grid(row=2, column=3, sticky="w", pady=3)
 
+        ttk.Label(hw_frame, text="DPR Scale:").grid(row=3, column=0, sticky="w", padx=(0, 6), pady=3)
+        dpr_cb = ttk.Combobox(
+            hw_frame,
+            textvariable=self.fp_dpr_var,
+            values=list(fingerprint_pool.DPR_CHOICES),
+            width=8,
+        )
+        dpr_cb.grid(row=3, column=1, sticky="w", padx=(0, 10), pady=3)
+        dpr_cb.bind("<<ComboboxSelected>>", lambda _e: self._check_uniqueness())
+        ttk.Label(hw_frame, text="Color Scheme:").grid(row=3, column=2, sticky="w", padx=(0, 6), pady=3)
+        ttk.Combobox(
+            hw_frame,
+            textvariable=self.fp_color_scheme_var,
+            values=list(fingerprint_pool.COLOR_SCHEME_CHOICES),
+            state="readonly",
+            width=10,
+        ).grid(row=3, column=3, sticky="w", pady=3)
+
+        ttk.Label(hw_frame, text="Taskbar (px):").grid(row=4, column=0, sticky="w", padx=(0, 6), pady=3)
+        ttk.Entry(hw_frame, textvariable=self.fp_taskbar_h_var, width=10).grid(row=4, column=1, sticky="w", padx=(0, 10), pady=3)
+        ttk.Label(hw_frame, text="Storage Quota (MB):").grid(row=4, column=2, sticky="w", padx=(0, 6), pady=3)
+        ttk.Entry(hw_frame, textvariable=self.fp_storage_quota_var, width=12).grid(row=4, column=3, sticky="w", pady=3)
+
+        ttk.Label(hw_frame, text="WebRTC Policy:").grid(row=5, column=0, sticky="w", padx=(0, 6), pady=3)
+        ttk.Combobox(
+            hw_frame,
+            textvariable=self.fp_webrtc_policy_var,
+            values=list(fingerprint_pool.WEBRTC_POLICY_CHOICES),
+            state="readonly",
+            width=26,
+        ).grid(row=5, column=1, sticky="w", padx=(0, 10), pady=3)
+        ttk.Label(hw_frame, text="Accept-Lang:").grid(row=5, column=2, sticky="w", padx=(0, 6), pady=3)
+        ttk.Entry(hw_frame, textvariable=self.fp_accept_lang_var, width=14).grid(row=5, column=3, sticky="w", pady=3)
+
+        ttk.Label(hw_frame, text="Fonts Dir:").grid(row=6, column=0, sticky="w", padx=(0, 6), pady=3)
+        fonts_row = ttk.Frame(hw_frame)
+        fonts_row.grid(row=6, column=1, columnspan=3, sticky="ew", pady=3)
+        fonts_row.columnconfigure(0, weight=1)
+        ttk.Entry(fonts_row, textvariable=self.fp_fonts_dir_var).grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        ttk.Button(fonts_row, text="Chọn...", command=self._browse_fonts_dir).grid(row=0, column=1)
+
         uniq_row = ttk.Frame(tab_fp)
         uniq_row.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         ttk.Button(uniq_row, text="Kiểm tra Too Unique", command=self._check_uniqueness).pack(side="left", padx=(0, 8))
@@ -1987,6 +2039,11 @@ class ProfileDialog(tk.Toplevel):
         self.wait_visibility()
         self._center(parent)
 
+    def _browse_fonts_dir(self) -> None:
+        chosen = filedialog.askdirectory(parent=self, title="Chọn thư mục Fonts cho hồ sơ")
+        if chosen:
+            self.fp_fonts_dir_var.set(chosen)
+
     def _apply_preset_dict(self, cfg: dict) -> None:
         self.persona_var.set(str(cfg.get("persona") or "windows"))
         self.device_mode_var.set(str(cfg.get("device_mode") or "desktop"))
@@ -2000,6 +2057,15 @@ class ProfileDialog(tk.Toplevel):
         self.fp_dev_mem_var.set(str(cfg.get("fp_device_memory") or ""))
         self.fp_screen_w_var.set(str(cfg.get("fp_screen_width") or ""))
         self.fp_screen_h_var.set(str(cfg.get("fp_screen_height") or ""))
+        self.fp_dpr_var.set(str(cfg.get("fp_dpr") or ""))
+        self.fp_taskbar_h_var.set(str(cfg.get("fp_taskbar_height") or ""))
+        self.fp_storage_quota_var.set(str(cfg.get("fp_storage_quota") or ""))
+        self.fp_color_scheme_var.set(str(cfg.get("fp_color_scheme") or "auto"))
+        self.fp_webrtc_policy_var.set(str(cfg.get("fp_webrtc_policy") or "default"))
+        if "humanize_mode" in cfg:
+            self.humanize_mode_var.set(str(cfg.get("humanize_mode") or "default"))
+        if "fp_noise" in cfg:
+            self.fp_noise_var.set(bool(cfg.get("fp_noise")))
         self.preset_choice_var.set(str(cfg.get("label") or ""))
         self._check_uniqueness()
 
@@ -2033,6 +2099,9 @@ class ProfileDialog(tk.Toplevel):
             "fp_device_memory": self.fp_dev_mem_var.get(),
             "fp_screen_width": self.fp_screen_w_var.get(),
             "fp_screen_height": self.fp_screen_h_var.get(),
+            "fp_dpr": self.fp_dpr_var.get(),
+            "fp_taskbar_height": self.fp_taskbar_h_var.get(),
+            "fp_storage_quota": self.fp_storage_quota_var.get(),
         }
         res = fingerprint_pool.check_profile_uniqueness(probe)
         if res["status"] == "ok":
@@ -2121,6 +2190,13 @@ class ProfileDialog(tk.Toplevel):
             "fp_brand": self.fp_brand_var.get().strip(),
             "fp_brand_version": self.fp_brand_version_var.get().strip(),
             "fp_platform_version": self.fp_platform_version_var.get().strip(),
+            "fp_dpr": self.fp_dpr_var.get().strip(),
+            "fp_taskbar_height": self.fp_taskbar_h_var.get().strip(),
+            "fp_storage_quota": self.fp_storage_quota_var.get().strip(),
+            "fp_color_scheme": self.fp_color_scheme_var.get().strip() or "auto",
+            "fp_webrtc_policy": self.fp_webrtc_policy_var.get().strip() or "default",
+            "fp_fonts_dir": self.fp_fonts_dir_var.get().strip(),
+            "fp_accept_lang": self.fp_accept_lang_var.get().strip(),
             "device_mode": self.device_mode_var.get().strip() or "desktop",
             "mobile_preset": self.mobile_preset_var.get().strip(),
             "humanize_mode": self.humanize_mode_var.get().strip() or "default",
@@ -2512,6 +2588,9 @@ class ProxyManagerDialog(tk.Toplevel):
         self.events: queue.Queue = queue.Queue()
         self.batch_running = False
         self.batch_ip_changes = 0
+        self.closing = False
+        self._destroyed = False
+        self._poll_after_id: str | None = None
 
         shell = ttk.Frame(self, padding=18)
         shell.pack(fill="both", expand=True)
@@ -2559,7 +2638,7 @@ class ProxyManagerDialog(tk.Toplevel):
         self.progress.pack(fill="x", pady=(6, 0))
         _theme_dialog(self)
         self._refresh()
-        self.after(200, self._poll)
+        self._poll_after_id = self.after(200, self._poll)
 
     def _selected(self) -> dict | None:
         selection = self.tree.selection()
@@ -2695,7 +2774,17 @@ class ProxyManagerDialog(tk.Toplevel):
         )
 
     def _poll(self) -> None:
+        self._poll_after_id = None
+        if self.closing or getattr(self.master, "closing", False):
+            return
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
         while True:
+            if self.closing or getattr(self.master, "closing", False):
+                return
             try:
                 kind, item_id, detail = self.events.get_nowait()
             except queue.Empty:
@@ -2767,8 +2856,24 @@ class ProxyManagerDialog(tk.Toplevel):
                     messagebox.showerror("Proxy không hoạt động", detail, parent=self)
                 self.store.save()
                 self._refresh(item_id if kind != "batch_result" else None)
-        if self.winfo_exists():
-            self.after(200, self._poll)
+        if self.closing or getattr(self.master, "closing", False):
+            return
+        try:
+            if self.winfo_exists():
+                self._poll_after_id = self.after(200, self._poll)
+        except tk.TclError:
+            pass
+
+    def destroy(self) -> None:
+        if getattr(self, "_destroyed", False):
+            return
+        self.closing = True
+        if getattr(self, "_poll_after_id", None) is not None:
+            with contextlib.suppress(tk.TclError, RuntimeError):
+                self.after_cancel(self._poll_after_id)
+            self._poll_after_id = None
+        self._destroyed = True
+        super().destroy()
 
 
 class ActivityDialog(tk.Toplevel):
@@ -3403,19 +3508,39 @@ class SafeWorkflowDialog(tk.Toplevel):
         "retry": ("attempts", "steps", "Tham số 1: Số lần thử lại (1..10) | Tham số 2: JSON mảng bước con"),
     }
 
-    def __init__(self, parent, profile_name: str, *, batch_count: int = 1):
+    def __init__(
+        self,
+        parent,
+        profile_name: str,
+        *,
+        batch_count: int = 1,
+        target_profile: dict | None = None,
+        debug_port: int | None = None,
+        ws_endpoint: str | None = None,
+    ):
         super().__init__(parent)
         self.result: list[dict] | None = None
+        self.profile_name = profile_name
+        self.batch_count = batch_count
+        self.target_profile = dict(target_profile) if isinstance(target_profile, dict) else None
+        self.debug_port: int | None = int(debug_port) if debug_port else None
+        self.ws_endpoint: str | None = str(ws_endpoint).strip() if ws_endpoint else None
         self.variables_rows: list[dict[str, str]] = []
         self.workflow_store = workflow_core.WorkflowStore(core.DATA_ROOT / "workflows.json")
         self.presets = workflow_core.builtin_presets()
         self._template_map: dict[str, dict] = {}
         self.steps: list[dict] = []
         self._raw_visible = False
+        self._recorder: Any = None
+        self._recorder_thread: threading.Thread | None = None
+        self._recorder_stop_event: threading.Event | None = None
+        self._recorder_ready_event: threading.Event | None = None
+        self._recorder_state: dict = {}
+        self._recorder_poll_id: str | None = None
 
         self.title("Workflow Builder v2" if batch_count <= 1 else f"Batch Workflow Runner ({batch_count} hồ sơ)")
-        self.geometry("900x740")
-        self.minsize(780, 620)
+        self.geometry("900x770")
+        self.minsize(780, 650)
         self.transient(parent)
         self.grab_set()
 
@@ -3435,7 +3560,7 @@ class SafeWorkflowDialog(tk.Toplevel):
 
         # Template bar
         tpl_bar = ttk.Frame(shell)
-        tpl_bar.pack(fill="x", pady=(0, 8))
+        tpl_bar.pack(fill="x", pady=(0, 6))
         ttk.Label(tpl_bar, text="Mẫu / Đã lưu:").pack(side="left")
         self.template_var = tk.StringVar()
         self.template_box = ttk.Combobox(tpl_bar, textvariable=self.template_var, state="readonly", width=34)
@@ -3445,6 +3570,40 @@ class SafeWorkflowDialog(tk.Toplevel):
         ttk.Button(tpl_bar, text="Xóa mẫu", command=self._delete_template).pack(side="left", padx=(6, 0))
         ttk.Button(tpl_bar, text="⚡ Macro Tìm kiếm", command=self._insert_search_macro).pack(side="left", padx=(6, 0))
         ttk.Button(tpl_bar, text="Nạp biến CSV/JSON", command=self._load_variables_file).pack(side="right")
+
+        # Live CDP Recorder & Automation Scheduler bar
+        rec_bar = ttk.Frame(shell)
+        rec_bar.pack(fill="x", pady=(0, 6))
+        self.record_start_btn = ttk.Button(
+            rec_bar,
+            text="🔴 Ghi thao tác CDP",
+            command=self._start_cdp_recording,
+        )
+        self.record_start_btn.pack(side="left")
+        self.record_stop_btn = ttk.Button(
+            rec_bar,
+            text="⏹ Dừng & Nạp bước",
+            command=self._stop_cdp_recording,
+            state="disabled",
+        )
+        self.record_stop_btn.pack(side="left", padx=(6, 0))
+        self.schedule_btn = ttk.Button(
+            rec_bar,
+            text="⏰ Lên lịch chạy",
+            command=self._open_schedule_dialog,
+        )
+        self.schedule_btn.pack(side="left", padx=(10, 0))
+        has_cdp = self._has_cdp_target()
+        if not has_cdp:
+            self.record_start_btn.configure(state="disabled")
+        self.recording_var = tk.StringVar(
+            value=(
+                f"Ghi CDP: Sẵn sàng ({self._cdp_endpoint()})"
+                if has_cdp
+                else "Ghi CDP: Chưa có debug_port/ws_endpoint (mở hồ sơ qua CDP để ghi)."
+            )
+        )
+        ttk.Label(rec_bar, textvariable=self.recording_var, style="Muted.TLabel").pack(side="left", padx=(10, 0))
 
         self.vars_status_var = tk.StringVar(value="Biến dữ liệu: Chưa nạp")
         ttk.Label(shell, textvariable=self.vars_status_var, foreground=_status_fg("info", self)).pack(anchor="w", pady=(0, 6))
@@ -3829,6 +3988,282 @@ class SafeWorkflowDialog(tk.Toplevel):
     def _clear_steps(self) -> None:
         self._set_steps([])
 
+    def _has_cdp_target(self) -> bool:
+        return bool(self.ws_endpoint or self.debug_port)
+
+    def _cdp_endpoint(self) -> str:
+        if self.ws_endpoint:
+            return self.ws_endpoint
+        if self.debug_port:
+            return f"http://127.0.0.1:{int(self.debug_port)}"
+        return ""
+
+    def _start_cdp_recording(self) -> None:
+        endpoint = self._cdp_endpoint()
+        if not endpoint:
+            messagebox.showinfo(
+                "Chưa có CDP endpoint",
+                "Hồ sơ chưa có debug_port hoặc ws_endpoint để gắn Live Recorder.",
+                parent=self,
+            )
+            return
+        if self._recorder_thread and self._recorder_thread.is_alive():
+            return
+
+        from duzk_engine import session_tools
+
+        rec_dir = core.DATA_ROOT / "recordings" / f"ui_{uuid.uuid4().hex[:10]}"
+        stop_evt = threading.Event()
+        ready_evt = threading.Event()
+        state: dict = {"events_count": 0, "error": None, "exported": None, "attached": False}
+
+        def _on_event(_ev: dict) -> None:
+            state["events_count"] = int(state.get("events_count") or 0) + 1
+
+        recorder = session_tools.LiveCdpActionRecorder(
+            rec_dir,
+            name=self.profile_name,
+            title=self.profile_name,
+            on_event=_on_event,
+        )
+        self._recorder = recorder
+        self._recorder_stop_event = stop_evt
+        self._recorder_ready_event = ready_evt
+        self._recorder_state = state
+
+        def _record_worker() -> None:
+            try:
+                from playwright.sync_api import sync_playwright
+
+                with sync_playwright() as pw:
+                    browser = pw.chromium.connect_over_cdp(endpoint)
+                    ctx = browser.contexts[0] if browser.contexts else browser.new_context()
+                    pages = getattr(ctx, "pages", None) or []
+                    page = pages[-1] if pages else ctx.new_page()
+                    recorder.attach(page)
+                    state["attached"] = True
+                    ready_evt.set()
+                    while not stop_evt.is_set():
+                        t0 = time.monotonic()
+                        with contextlib.suppress(Exception):
+                            if hasattr(page, "wait_for_timeout"):
+                                page.wait_for_timeout(120)
+                        if (time.monotonic() - t0) < 0.05:
+                            stop_evt.wait(0.12)
+            except Exception as exc:
+                state["error"] = str(exc) or exc.__class__.__name__
+                ready_evt.set()
+            finally:
+                with contextlib.suppress(Exception):
+                    state["exported"] = recorder.stop_and_export()
+
+        self.record_start_btn.configure(state="disabled")
+        self.record_stop_btn.configure(state="normal")
+        self.recording_var.set("Đang kết nối CDP và ghi thao tác trên trình duyệt…")
+
+        worker = threading.Thread(target=_record_worker, name="ui-cdp-recorder", daemon=True)
+        self._recorder_thread = worker
+        worker.start()
+        self._recorder_poll_id = self.after(150, self._poll_recording_status)
+
+    def _poll_recording_status(self) -> None:
+        self._recorder_poll_id = None
+        if getattr(self.master, "closing", False):
+            return
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        state = self._recorder_state or {}
+        if state.get("error"):
+            err = str(state["error"])
+            self.record_start_btn.configure(state="normal" if self._has_cdp_target() else "disabled")
+            self.record_stop_btn.configure(state="disabled")
+            self.recording_var.set(f"Lỗi ghi CDP: {err}")
+            return
+        if not getattr(self.master, "closing", False) and self._recorder_thread and self._recorder_thread.is_alive():
+            cnt = int(state.get("events_count") or 0)
+            if state.get("attached"):
+                self.recording_var.set(f"🔴 Đang ghi CDP: đã bắt {cnt} thao tác…")
+            try:
+                if self.winfo_exists():
+                    self._recorder_poll_id = self.after(200, self._poll_recording_status)
+            except tk.TclError:
+                pass
+
+    def _stop_cdp_recording(self) -> None:
+        if self._recorder_poll_id is not None:
+            with contextlib.suppress(tk.TclError, RuntimeError):
+                self.after_cancel(self._recorder_poll_id)
+            self._recorder_poll_id = None
+
+        stop_evt = self._recorder_stop_event
+        if stop_evt is not None:
+            stop_evt.set()
+        worker = self._recorder_thread
+        if worker is not None and worker.is_alive():
+            worker.join(timeout=5.0)
+        self._recorder_thread = None
+
+        exported = (self._recorder_state or {}).get("exported")
+        if not isinstance(exported, dict) and self._recorder is not None:
+            with contextlib.suppress(Exception):
+                exported = self._recorder.stop_and_export()
+
+        err = (self._recorder_state or {}).get("error")
+        self.record_start_btn.configure(state="normal" if self._has_cdp_target() else "disabled")
+        self.record_stop_btn.configure(state="disabled")
+
+        if err and not (isinstance(exported, dict) and exported.get("steps")):
+            self.recording_var.set(f"Ghi CDP lỗi: {err}")
+            messagebox.showerror("Không thể ghi thao tác CDP", str(err), parent=self)
+            return
+
+        recorded_steps = list((exported or {}).get("steps") or [])
+        if recorded_steps:
+            self._set_steps(recorded_steps)
+            self._refresh_step_tree(0)
+            self.recording_var.set(f"Đã nạp {len(recorded_steps)} bước ghi từ CDP.")
+        else:
+            self.recording_var.set("Đã dừng ghi: chưa bắt được thao tác nào.")
+
+    def _save_automation_schedule(
+        self,
+        *,
+        name: str,
+        trigger_type: str = "daily",
+        daily_time: str = "09:00",
+        interval_minutes: int = 60,
+        weekdays: list[int] | str | None = None,
+        cron: str = "",
+        headless: bool = True,
+        enabled: bool = True,
+        store_path: Path | None = None,
+    ) -> dict:
+        if not self.steps:
+            raise ValueError("Chưa có bước quy trình nào để lên lịch.")
+        sched_store = automation_scheduler.AutomationScheduleStore(
+            store_path or (core.DATA_ROOT / "automation_schedules.json")
+        )
+        profile_ids: list[str] = []
+        if isinstance(self.target_profile, dict) and str(self.target_profile.get("id") or "").strip():
+            profile_ids = [str(self.target_profile["id"]).strip()]
+        return sched_store.upsert(
+            {
+                "name": name,
+                "enabled": bool(enabled),
+                "trigger_type": trigger_type,
+                "daily_time": daily_time,
+                "interval_minutes": int(interval_minutes),
+                "weekdays": weekdays if weekdays is not None else [0, 1, 2, 3, 4],
+                "cron": cron,
+                "target_type": "workflow",
+                "profile_ids": profile_ids,
+                "params": {
+                    "steps": json.loads(json.dumps(self.steps)),
+                    "headless": bool(headless),
+                },
+            }
+        )
+
+    def _open_schedule_dialog(self) -> None:
+        if not self.steps:
+            messagebox.showwarning("Chưa có bước", "Hãy thêm ít nhất 1 bước trước khi lên lịch.", parent=self)
+            return
+
+        modal = tk.Toplevel(self)
+        modal.title("Lên lịch chạy tự động")
+        modal.resizable(False, False)
+        modal.transient(self)
+        modal.grab_set()
+        frame = ttk.Frame(modal, padding=16)
+        frame.pack(fill="both", expand=True)
+
+        name_var = tk.StringVar(value=f"Quy trình: {self.profile_name}")
+        trigger_var = tk.StringVar(value="daily")
+        time_var = tk.StringVar(value="09:00")
+        interval_var = tk.StringVar(value="60")
+        weekdays_var = tk.StringVar(value="0,1,2,3,4")
+        cron_var = tk.StringVar(value="0 9 * * *")
+        headless_var = tk.BooleanVar(value=True)
+        enabled_var = tk.BooleanVar(value=True)
+
+        ttk.Label(frame, text="Tên lịch:").grid(row=0, column=0, sticky="w", padx=(0, 8), pady=4)
+        ttk.Entry(frame, textvariable=name_var, width=30).grid(row=0, column=1, sticky="ew", pady=4)
+
+        ttk.Label(frame, text="Kiểu lịch:").grid(row=1, column=0, sticky="w", padx=(0, 8), pady=4)
+        ttk.Combobox(
+            frame,
+            textvariable=trigger_var,
+            values=list(automation_scheduler.TRIGGER_TYPES),
+            state="readonly",
+            width=28,
+        ).grid(row=1, column=1, sticky="ew", pady=4)
+
+        ttk.Label(frame, text="Giờ chạy (HH:MM):").grid(row=2, column=0, sticky="w", padx=(0, 8), pady=4)
+        ttk.Entry(frame, textvariable=time_var, width=30).grid(row=2, column=1, sticky="ew", pady=4)
+
+        ttk.Label(frame, text="Chu kỳ (phút):").grid(row=3, column=0, sticky="w", padx=(0, 8), pady=4)
+        ttk.Entry(frame, textvariable=interval_var, width=30).grid(row=3, column=1, sticky="ew", pady=4)
+
+        ttk.Label(frame, text="Ngày (0=T2..6=CN):").grid(row=4, column=0, sticky="w", padx=(0, 8), pady=4)
+        ttk.Entry(frame, textvariable=weekdays_var, width=30).grid(row=4, column=1, sticky="ew", pady=4)
+
+        ttk.Label(frame, text="Cron (5 trường):").grid(row=5, column=0, sticky="w", padx=(0, 8), pady=4)
+        ttk.Entry(frame, textvariable=cron_var, width=30).grid(row=5, column=1, sticky="ew", pady=4)
+
+        ttk.Checkbutton(frame, text="Chạy ẩn trình duyệt (Headless)", variable=headless_var).grid(
+            row=6, column=0, columnspan=2, sticky="w", pady=(6, 2)
+        )
+        ttk.Checkbutton(frame, text="Kích hoạt lịch ngay", variable=enabled_var).grid(
+            row=7, column=0, columnspan=2, sticky="w", pady=(0, 8)
+        )
+
+        def _save() -> None:
+            try:
+                saved = self._save_automation_schedule(
+                    name=name_var.get().strip(),
+                    trigger_type=trigger_var.get().strip(),
+                    daily_time=time_var.get().strip(),
+                    interval_minutes=int(float(interval_var.get().strip() or "60")),
+                    weekdays=weekdays_var.get().strip(),
+                    cron=cron_var.get().strip(),
+                    headless=bool(headless_var.get()),
+                    enabled=bool(enabled_var.get()),
+                )
+            except Exception as exc:
+                messagebox.showerror("Lịch không hợp lệ", str(exc), parent=modal)
+                return
+            self.recording_var.set(f"⏰ Đã lưu lịch “{saved['name']}” ({saved['trigger_type']})")
+            modal.destroy()
+            messagebox.showinfo(
+                "Đã lưu lịch tự động",
+                f"Lịch “{saved['name']}” đã được lưu vào AutomationScheduleStore.",
+                parent=self,
+            )
+
+        btns = ttk.Frame(frame)
+        btns.grid(row=8, column=0, columnspan=2, sticky="e", pady=(6, 0))
+        ttk.Button(btns, text="Hủy", command=modal.destroy).pack(side="right")
+        ttk.Button(btns, text="Lưu lịch", style="Accent.TButton", command=_save).pack(side="right", padx=(0, 6))
+        _theme_dialog(modal)
+
+    def destroy(self) -> None:
+        if getattr(self, "_destroyed", False):
+            return
+        if self._recorder_poll_id is not None:
+            with contextlib.suppress(tk.TclError, RuntimeError):
+                self.after_cancel(self._recorder_poll_id)
+            self._recorder_poll_id = None
+        if self._recorder_stop_event is not None:
+            self._recorder_stop_event.set()
+        if self._recorder is not None:
+            with contextlib.suppress(Exception):
+                self._recorder.detach()
+        self._destroyed = True
+        super().destroy()
+
     def _confirm(self) -> None:
         if self.steps:
             self.result = self.steps
@@ -3919,15 +4354,26 @@ class SynchronizerDialog(tk.Toplevel):
         ttk.Button(footer, text="Chọn tất cả Slave", command=self._select_all_slaves).pack(side="left", padx=(8, 0))
         ttk.Button(footer, text="Đóng", command=self._on_close).pack(side="right")
 
-        self.sync.on_pause_changed = lambda _p: self.after(0, self._update_status)
+        def _schedule_status_update(_p) -> None:
+            with contextlib.suppress(tk.TclError, RuntimeError):
+                if not getattr(self.master, "closing", False) and self.winfo_exists():
+                    self.after(0, self._update_status)
+
+        self.sync.on_pause_changed = _schedule_status_update
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._apply_jitter()
         self._refresh_windows()
         self._update_status()
         _theme_dialog(self)
 
-    def _on_close(self) -> None:
+    def destroy(self) -> None:
+        if getattr(self, "_destroyed", False):
+            return
         self.sync.on_pause_changed = None
+        self._destroyed = True
+        super().destroy()
+
+    def _on_close(self) -> None:
         self.destroy()
 
     def _win_label(self, win: synchronizer.WindowInfo) -> str:
@@ -4132,6 +4578,9 @@ class RunningDialog(tk.Toplevel):
         self.state_getter = state_getter
         self.close_callback = close_callback
         self.tile_callback = tile_callback
+        self.closing = False
+        self._destroyed = False
+        self._refresh_after_id: str | None = None
         self.title("Hồ sơ đang chạy")
         self.geometry("650x420")
         self.transient(parent)
@@ -4158,7 +4607,13 @@ class RunningDialog(tk.Toplevel):
         self._refresh()
 
     def _refresh(self) -> None:
-        if not self.winfo_exists():
+        self._refresh_after_id = None
+        if self.closing or getattr(self.master, "closing", False):
+            return
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
             return
         selected = self.tree.selection()
         for item in self.tree.get_children():
@@ -4177,7 +4632,23 @@ class RunningDialog(tk.Toplevel):
             )
         if selected and self.tree.exists(selected[0]):
             self.tree.selection_set(selected[0])
-        self.after(700, self._refresh)
+        if not self.closing and not getattr(self.master, "closing", False):
+            try:
+                if self.winfo_exists():
+                    self._refresh_after_id = self.after(700, self._refresh)
+            except tk.TclError:
+                pass
+
+    def destroy(self) -> None:
+        if getattr(self, "_destroyed", False):
+            return
+        self.closing = True
+        if getattr(self, "_refresh_after_id", None) is not None:
+            with contextlib.suppress(tk.TclError, RuntimeError):
+                self.after_cancel(self._refresh_after_id)
+            self._refresh_after_id = None
+        self._destroyed = True
+        super().destroy()
 
     def _close_selected(self) -> None:
         selection = self.tree.selection()
@@ -4215,9 +4686,10 @@ class BrowserWorker(threading.Thread):
             return None
         deadline = time.time() + timeout
         url = f"http://127.0.0.1:{port}/json/version"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         while time.time() < deadline:
             try:
-                with urllib.request.urlopen(url, timeout=0.6) as resp:
+                with opener.open(url, timeout=0.6) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                     ws = data.get("webSocketDebuggerUrl")
                     if ws:
@@ -4482,7 +4954,7 @@ class BrowserWorker(threading.Thread):
                 ])
             h_mode = str(self.profile.get("humanize_mode") or "default").strip().lower()
             use_humanize = h_mode in ("default", "careful")
-            mobile_kwargs = fingerprint_pool.get_mobile_context_kwargs(self.profile)
+            runtime_kwargs = fingerprint_pool.get_runtime_context_kwargs(self.profile)
             launch_kwargs: dict = {
                 "headless": False,
                 "proxy": proxy,
@@ -4492,13 +4964,13 @@ class BrowserWorker(threading.Thread):
                 "chromium_sandbox": True,
                 "locale": locale,
                 "timezone": timezone,
-                "viewport": mobile_kwargs.pop("viewport", None),
+                "viewport": runtime_kwargs.pop("viewport", None),
                 "humanize": use_humanize,
                 "human_preset": h_mode if use_humanize else "default",
                 "extension_paths": extension_paths or None,
                 "args": extra_args,
             }
-            launch_kwargs.update(mobile_kwargs)
+            launch_kwargs.update(runtime_kwargs)
             context = launch_persistent_context(folder, **launch_kwargs)
             page = context.pages[0] if context.pages else context.new_page()
             if self.debug_port:
@@ -4631,14 +5103,14 @@ class CloakManager(tk.Tk):
             if personal_mode
             else team_store.assigned_profile_ids(current_user)
         )
-        self.store = core.ProfileStore()
-        self.proxy_store = core.ProxyStore()
+        self.store = core.ProfileStore(core.CONFIG_FILE)
+        self.proxy_store = core.ProxyStore(core.PROXY_FILE)
         self.config_recovery_events = [
             event
             for event in (self.store.recovery_event, self.proxy_store.recovery_event)
             if event
         ]
-        self.session_journal = core.RuntimeJournal() if enable_recovery else None
+        self.session_journal = core.RuntimeJournal(core.RUNTIME_FILE) if enable_recovery else None
         self.interrupted_at = (
             str(self.session_journal.state.get("updated_at", ""))
             if self.session_journal
@@ -4655,6 +5127,7 @@ class CloakManager(tk.Tk):
         self.window_synchronizer = synchronizer.WindowSynchronizer()
         self.api_server: api_server.LocalAPIServer | None = None
         self.closing = False
+        self._destroyed = False
         self.logout_requested = False
         self.search_var = tk.StringVar()
         self.group_var = tk.StringVar(value="Tất cả nhóm")
@@ -4693,9 +5166,14 @@ class CloakManager(tk.Tk):
         self.after(600, self._update_readiness)
         self.after(500, self._maybe_autostart_api)
         self._auto_warmup_running = False
+        self._auto_warmup_thread: threading.Thread | None = None
+        self._schedule_lock = threading.Lock()
+        self._running_schedule_ids: set[str] = set()
         self.after(15000, self._poll_warmup_schedule)
 
     def _maybe_autostart_api(self) -> None:
+        if self.closing or self._destroyed:
+            return
         try:
             cfg = core.load_api_config()
             if cfg.get("auto_start"):
@@ -5527,8 +6005,16 @@ class CloakManager(tk.Tk):
             messagebox.showinfo("Hồ sơ chưa mở", "Hãy mở ít nhất 1 hồ sơ trước khi chạy quy trình.", parent=self)
             return
 
-        title_name = running_targets[0][0].get("name", "")
-        dialog = SafeWorkflowDialog(self, title_name, batch_count=len(running_targets))
+        first_prof, first_worker = running_targets[0]
+        title_name = first_prof.get("name", "")
+        dialog = SafeWorkflowDialog(
+            self,
+            title_name,
+            batch_count=len(running_targets),
+            target_profile=first_prof,
+            debug_port=first_worker.debug_port,
+            ws_endpoint=first_worker.ws_endpoint,
+        )
         self.wait_window(dialog)
         if not dialog.result:
             return
@@ -6403,6 +6889,23 @@ class CloakManager(tk.Tk):
 
         return self._run_on_ui_thread(_sync)
 
+    def _api_diversify_fingerprints(self, payload: dict) -> dict:
+        def _diversify() -> dict:
+            raw_ids = payload.get("profile_ids")
+            ids = [str(x) for x in raw_ids] if isinstance(raw_ids, list) and raw_ids else None
+            res = core.diversify_profiles(
+                self.store,
+                profile_ids=ids,
+                force_duplicates=bool(payload.get("force_duplicates", True)),
+                force_all=bool(payload.get("force_all", False)),
+                include_params=bool(payload.get("include_params", True)),
+            )
+            self._refresh()
+            self._update_inspector()
+            return res
+
+        return self._run_on_ui_thread(_diversify)
+
     def _api_clean_caches(self, payload: dict) -> dict:
         raw_ids = payload.get("profile_ids")
         ids = [str(x) for x in raw_ids] if isinstance(raw_ids, list) and raw_ids else None
@@ -6475,6 +6978,36 @@ class CloakManager(tk.Tk):
         ).strip()
         if not name or not base_url:
             raise api_server.APIError("Thiếu tên sản phẩm (name/title) hoặc URL affiliate.")
+
+        raw_meta = payload.get("metadata")
+        if raw_meta is not None and not isinstance(raw_meta, dict):
+            raise api_server.APIError("metadata must be a dictionary", 400)
+        metadata: dict = dict(raw_meta) if isinstance(raw_meta, dict) else {}
+        for field in (
+            "niche_id",
+            "template_id",
+            "price",
+            "commission_rate",
+            "sales_volume",
+            "image_urls",
+            "video_urls",
+            "product_facts",
+            "external_id",
+        ):
+            if field not in payload:
+                continue
+            val = payload[field]
+            if val is None:
+                continue
+            if isinstance(val, str) and not val.strip() and metadata.get(field):
+                continue
+            if isinstance(val, (list, tuple)) and not val and metadata.get(field):
+                continue
+            metadata[field] = list(val) if isinstance(val, tuple) else val
+        for ctx_field in ("product_url", "short_link", "shop_id", "source_platform"):
+            if ctx_field in payload and payload[ctx_field] and not metadata.get(ctx_field):
+                metadata[ctx_field] = payload[ctx_field]
+
         aff_store = content_affiliate.AffiliateLinkStore(core.DATA_ROOT / "affiliate_links.json")
         saved_link = aff_store.upsert(
             {
@@ -6483,6 +7016,7 @@ class CloakManager(tk.Tk):
                 "base_url": base_url,
                 "default_utm_campaign": str(payload.get("default_utm_campaign") or payload.get("sub_id") or "").strip(),
                 "commission_note": str(payload.get("commission_note") or payload.get("commission") or payload.get("price") or "").strip(),
+                "metadata": metadata,
             }
         )
         saved_content = None
@@ -6496,9 +7030,399 @@ class CloakManager(tk.Tk):
                     "caption_template": caption,
                     "hashtags": str(payload.get("hashtags") or "#affiliate #review"),
                     "notes": f"Clipped via Extension · {base_url}",
+                    "metadata": metadata,
                 }
             )
         return {"ok": True, "link": saved_link, "content": saved_content}
+
+    def _resolve_or_start_cdp(
+        self,
+        profile_id: str,
+        *,
+        auto_start: bool = True,
+    ) -> tuple[dict, int | None, str | None]:
+        def _inspect() -> tuple[dict | None, int | None, str | None, bool, str | None]:
+            profile = self.store.get(profile_id)
+            if not profile:
+                return None, None, None, False, None
+            worker = self.workers.get(profile_id)
+            if worker and worker.is_alive():
+                if worker.debug_port or worker.ws_endpoint:
+                    return dict(profile), worker.debug_port, worker.ws_endpoint, True, None
+                return dict(profile), None, None, True, "Profile is already running from GUI without a debug_port"
+            return dict(profile), None, None, False, None
+
+        profile, port, ws, running, err = self._run_on_ui_thread(_inspect)
+        if profile is None:
+            raise api_server.APIError(f"Profile '{profile_id}' not found", 404)
+        if err:
+            raise api_server.APIError(err, 409)
+        if running:
+            return profile, port, ws
+        if not auto_start:
+            raise api_server.APIError(f"Profile '{profile_id}' is not running", 409)
+        start_res = self._api_start_profile(profile_id, {})
+        if not start_res.get("ok"):
+            raise api_server.APIError(
+                str(start_res.get("error") or "Failed to start profile"),
+                int(start_res.get("status_code") or 409),
+            )
+        return profile, start_res.get("debug_port"), start_res.get("ws_endpoint")
+
+    def _execute_automation_schedule(
+        self,
+        sched: dict,
+        sched_store: automation_scheduler.AutomationScheduleStore,
+        *,
+        store: core.ProfileStore | None = None,
+        proxy_store: core.ProxyStore | None = None,
+    ) -> dict:
+        params = dict(sched.get("params") or {})
+        auto_start = bool(params.get("auto_start", True))
+        has_explicit_cdp = bool(params.get("debug_ports") or params.get("ws_endpoints"))
+        ledger = creator_ops.CampaignLedger(core.DATA_ROOT / "campaign_history.jsonl")
+        cstore = creator_ops.CampaignStore(core.DATA_ROOT / "campaigns.json")
+        wf_store = workflow_core.WorkflowStore(core.DATA_ROOT / "workflows.json")
+
+        def _campaign_runner(task: dict) -> dict:
+            _, port, ws = self._resolve_or_start_cdp(str(task["profile_id"]), auto_start=auto_start)
+            return creator_ops.execute_seeding_task_cdp(
+                task=task,
+                debug_port=port,
+                ws_endpoint=ws,
+                auto_submit=bool(params.get("auto_submit", False)),
+            )
+
+        def _analytics_runner(profile: dict, platform: str = "") -> dict:
+            pid = str(profile.get("id") or "")
+            _, port, ws = self._resolve_or_start_cdp(pid, auto_start=auto_start)
+            plat = platform or str(profile.get("platform") or "TikTok Studio")
+            collected = analytics_core.collect_channel_metrics_via_cdp(
+                profile=profile,
+                platform=plat,
+                debug_port=port,
+                ws_endpoint=ws,
+            )
+            metrics_store = analytics_core.ChannelMetricsStore(core.DATA_ROOT / "channel_metrics.json")
+            saved = metrics_store.record_snapshot(
+                profile_id=str(collected.get("profile_id") or pid),
+                profile_name=str(collected.get("profile_name") or profile.get("name") or pid),
+                platform=str(collected.get("platform") or plat),
+                url=str(collected.get("url") or ""),
+                followers=collected.get("followers"),
+                views=collected.get("views"),
+                likes=collected.get("likes"),
+                videos=collected.get("videos"),
+                health_status=str(collected.get("health_status") or "Live"),
+                raw_metrics=collected.get("raw_metrics"),
+                timestamp=collected.get("timestamp"),
+            )
+            return {"ok": True, "snapshot": saved}
+
+        if store is None or proxy_store is None:
+            eff_store, eff_proxy_store = self._run_on_ui_thread(lambda: (self.store, self.proxy_store))
+        else:
+            eff_store, eff_proxy_store = store, proxy_store
+
+        res = creator_ops.run_scheduled_target(
+            sched,
+            store=eff_store,
+            proxy_store=eff_proxy_store,
+            ledger=ledger,
+            runner_fn=None if has_explicit_cdp else _campaign_runner,
+            analytics_fn=None if has_explicit_cdp else _analytics_runner,
+            campaign_store=cstore,
+            workflow_store=wf_store,
+        )
+        sid = str(sched.get("id") or "")
+        updated = sched_store.mark_ran(
+            sid,
+            summary=str(res.get("summary") or res.get("error") or ""),
+            status="ok" if res.get("ok") else "failed",
+        )
+        return {"schedule_id": sid, "schedule": updated, **res}
+
+    def _api_list_affiliate_links(self, query: dict | None = None) -> dict:
+        q = query or {}
+        network = str(q.get("network") or "").strip()
+        store = content_affiliate.AffiliateLinkStore(core.DATA_ROOT / "affiliate_links.json")
+        items = store.list_items(network=network)
+        return {"ok": True, "count": len(items), "links": items}
+
+    def _api_upsert_affiliate_link(self, payload: dict) -> dict:
+        if not isinstance(payload, dict):
+            raise api_server.APIError("Payload must be a JSON object", 400)
+        store = content_affiliate.AffiliateLinkStore(core.DATA_ROOT / "affiliate_links.json")
+        saved = store.upsert(payload)
+        return {"ok": True, "link": saved}
+
+    def _api_list_contents(self, query: dict | None = None) -> dict:
+        q = query or {}
+        platform = str(q.get("platform") or "").strip()
+        store = content_affiliate.ContentStore(core.DATA_ROOT / "contents.json")
+        items = store.list_items(platform=platform)
+        return {"ok": True, "count": len(items), "contents": items}
+
+    def _api_upsert_content(self, payload: dict) -> dict:
+        if not isinstance(payload, dict):
+            raise api_server.APIError("Payload must be a JSON object", 400)
+        store = content_affiliate.ContentStore(core.DATA_ROOT / "contents.json")
+        saved = store.upsert(payload)
+        return {"ok": True, "content": saved}
+
+    def _api_analytics_collect(self, payload: dict | None = None) -> dict:
+        body = payload if isinstance(payload, dict) else {}
+        default_plat = str(body.get("platform") or "").strip()
+        auto_start = bool(body.get("auto_start", True))
+        max_concurrent = max(1, min(4, int(body.get("max_concurrent") or 2)))
+        timeout_ms = int(body.get("timeout_ms") or 30000)
+
+        all_profiles = self._run_on_ui_thread(lambda: [dict(p) for p in self.store.profiles])
+        by_id = {str(p.get("id") or ""): p for p in all_profiles if p.get("id")}
+
+        targets: list[dict] = []
+        raw_targets = body.get("targets")
+        if isinstance(raw_targets, list):
+            for entry in raw_targets:
+                if not isinstance(entry, dict):
+                    continue
+                if isinstance(entry.get("profile"), dict):
+                    targets.append(dict(entry))
+                else:
+                    pid = str(entry.get("profile_id") or entry.get("id") or "").strip()
+                    prof = by_id.get(pid)
+                    if prof is not None:
+                        targets.append({"profile": prof, "platform": str(entry.get("platform") or default_plat or prof.get("platform") or "")})
+        else:
+            raw_ids = body.get("profile_ids")
+            single_id = str(body.get("profile_id") or "").strip()
+            wanted_ids: list[str] = []
+            if isinstance(raw_ids, list):
+                wanted_ids.extend(str(x).strip() for x in raw_ids if str(x or "").strip())
+            if single_id:
+                wanted_ids.append(single_id)
+            if wanted_ids:
+                selected = [by_id[pid] for pid in wanted_ids if pid in by_id]
+                if not selected and len(wanted_ids) == 1:
+                    return {"ok": False, "status_code": 404, "error": f"Profile '{wanted_ids[0]}' not found"}
+            else:
+                selected = all_profiles
+            targets = [
+                {"profile": p, "platform": default_plat or str(p.get("platform") or "")}
+                for p in selected
+            ]
+
+        metrics_store = analytics_core.ChannelMetricsStore(core.DATA_ROOT / "channel_metrics.json")
+
+        def _resolver(prof: dict) -> tuple[int | None, str | None]:
+            _, port, ws = self._resolve_or_start_cdp(str(prof.get("id") or ""), auto_start=auto_start)
+            return port, ws
+
+        return analytics_core.collect_batch_channel_metrics(
+            targets,
+            store=metrics_store,
+            endpoint_resolver=_resolver,
+            default_platform=default_plat,
+            max_concurrent=max_concurrent,
+            timeout_ms=timeout_ms,
+        )
+
+    def _api_analytics_insights(self, query: dict | None = None) -> dict:
+        q = query or {}
+        metrics_store = analytics_core.ChannelMetricsStore(core.DATA_ROOT / "channel_metrics.json")
+        profiles = self._run_on_ui_thread(lambda: [dict(p) for p in self.store.profiles])
+        kwargs: dict = {}
+        for fkey in ("stale_hours", "follower_drop_pct", "view_spike_ratio"):
+            if q.get(fkey):
+                with contextlib.suppress(ValueError):
+                    kwargs[fkey] = float(q[fkey])
+        if q.get("view_spike_min_delta"):
+            with contextlib.suppress(ValueError):
+                kwargs["view_spike_min_delta"] = int(q["view_spike_min_delta"])
+        return analytics_core.compute_channel_insights(metrics_store, profiles=profiles, **kwargs)
+
+    def _api_plan_campaign(self, campaign_id: str, _query: dict | None = None) -> dict | None:
+        cstore = creator_ops.CampaignStore(core.DATA_ROOT / "campaigns.json")
+        camp = cstore.get(campaign_id)
+        if camp is None:
+            return None
+        ledger = creator_ops.CampaignLedger(core.DATA_ROOT / "campaign_history.jsonl")
+        profiles = self._run_on_ui_thread(lambda: [dict(p) for p in self.store.profiles])
+        return ledger.plan_tasks(camp, profiles)
+
+    def _api_run_campaign(self, campaign_id: str, payload: dict | None = None) -> dict:
+        body = payload if isinstance(payload, dict) else {}
+        cstore = creator_ops.CampaignStore(core.DATA_ROOT / "campaigns.json")
+        camp = cstore.get(campaign_id)
+        if camp is None:
+            return {"ok": False, "status_code": 404, "error": f"Campaign '{campaign_id}' not found"}
+        ledger = creator_ops.CampaignLedger(core.DATA_ROOT / "campaign_history.jsonl")
+        profiles = self._run_on_ui_thread(lambda: [dict(p) for p in self.store.profiles])
+        auto_start = bool(body.get("auto_start", True))
+        auto_submit = bool(body.get("auto_submit", False))
+        max_concurrent = int(body.get("max_concurrent") or 2)
+        min_interval_seconds = float(body.get("min_interval_seconds") or 0.0)
+        max_daily_posts = int(body.get("max_daily_posts") or 0)
+
+        def _runner(task: dict) -> dict:
+            _, port, ws = self._resolve_or_start_cdp(str(task["profile_id"]), auto_start=auto_start)
+            return creator_ops.execute_seeding_task_cdp(
+                task=task,
+                debug_port=port,
+                ws_endpoint=ws,
+                auto_submit=auto_submit,
+            )
+
+        return creator_ops.run_campaign_tasks(
+            camp,
+            profiles,
+            ledger=ledger,
+            runner_fn=_runner,
+            max_concurrent=max_concurrent,
+            min_interval_seconds=min_interval_seconds,
+            max_daily_posts=max_daily_posts,
+        )
+
+    def _api_run_cookie_robot(self, payload: dict | None = None) -> dict:
+        body = payload if isinstance(payload, dict) else {}
+        raw_pids = body.get("profile_ids")
+        if body.get("profile_id"):
+            raw_pids = [body["profile_id"]]
+
+        def _load_targets() -> tuple[list[dict], core.ProxyStore]:
+            all_p = [dict(p) for p in self.store.profiles]
+            if isinstance(raw_pids, list):
+                wanted = {str(x).strip() for x in raw_pids if str(x or "").strip()}
+                selected = [p for p in all_p if p.get("id") in wanted]
+            else:
+                selected = all_p
+            return selected, self.proxy_store
+
+        target_profiles, proxy_store = self._run_on_ui_thread(_load_targets)
+        res = warmup_presets.run_cookie_robot_batch(
+            target_profiles,
+            proxy_store=proxy_store,
+            preset_id=str(body.get("preset_id") or ""),
+            custom_urls=body.get("custom_urls"),
+            max_concurrent=int(body.get("max_concurrent") or 2),
+            headless=bool(body.get("headless", True)),
+        )
+        return {
+            "ok": int(res.get("failed") or 0) == 0,
+            "mode": "gui_api",
+            "succeeded": int(res.get("ok") or 0),
+            "failed": int(res.get("failed") or 0),
+            "skipped": int(res.get("skipped") or 0),
+            "total": int(res.get("total") or 0),
+            "stopped": bool(res.get("stopped", False)),
+            "preset_id": res.get("preset_id", ""),
+            "preset_name": res.get("preset_name", ""),
+            "results": list(res.get("results") or []),
+        }
+
+    def _api_list_schedules(self, query: dict | None = None) -> dict:
+        q = query or {}
+        enabled_only = str(q.get("enabled_only") or "").strip().lower() in ("1", "true", "yes")
+        target_type = str(q.get("target_type") or "").strip()
+        sched_store = automation_scheduler.AutomationScheduleStore(
+            core.DATA_ROOT / "automation_schedules.json"
+        )
+        items = sched_store.list_schedules(enabled_only=enabled_only, target_type=target_type)
+        return {"ok": True, "count": len(items), "schedules": items}
+
+    def _api_upsert_schedule(self, payload: dict) -> dict:
+        if not isinstance(payload, dict) or not payload:
+            raise api_server.APIError("Payload must be a non-empty JSON object", 400)
+        sched_store = automation_scheduler.AutomationScheduleStore(
+            core.DATA_ROOT / "automation_schedules.json"
+        )
+        saved = sched_store.upsert(payload)
+        return {"ok": True, "schedule": saved}
+
+    def _api_delete_schedule(self, schedule_id: str) -> bool:
+        sched_store = automation_scheduler.AutomationScheduleStore(
+            core.DATA_ROOT / "automation_schedules.json"
+        )
+        return sched_store.remove(schedule_id)
+
+    def _api_run_schedule(self, schedule_id: str, _payload: dict | None = None) -> dict | None:
+        sched_store = automation_scheduler.AutomationScheduleStore(
+            core.DATA_ROOT / "automation_schedules.json"
+        )
+        sched = sched_store.get(schedule_id)
+        if sched is None:
+            return None
+        return self._execute_automation_schedule(sched, sched_store)
+
+    def _api_publish_profile(self, profile_id: str, payload: dict | None = None) -> dict:
+        body = payload if isinstance(payload, dict) else {}
+        profile = self._run_on_ui_thread(lambda: self.store.get(profile_id))
+        if not profile:
+            return {"ok": False, "status_code": 404, "error": f"Profile '{profile_id}' not found"}
+        pkg = creator_ops.build_publish_package(
+            dict(profile),
+            platform=str(body.get("platform") or profile.get("platform") or "Facebook"),
+            caption_template=str(body.get("caption_template") or body.get("caption") or ""),
+            title_template=str(body.get("title_template") or body.get("title") or ""),
+            affiliate_base_url=str(body.get("affiliate_base_url") or ""),
+            affiliate_source=str(body.get("affiliate_source") or ""),
+            affiliate_sub_id=str(body.get("affiliate_sub_id") or ""),
+            hashtags=str(body.get("hashtags") or ""),
+            media_paths=body.get("media_paths") if isinstance(body.get("media_paths"), list) else None,
+            variables=body.get("variables") if isinstance(body.get("variables"), dict) else None,
+        )
+        if not bool(body.get("open_in_browser", False)):
+            return pkg
+        auto_start = bool(body.get("auto_start", False))
+        _, port, ws = self._resolve_or_start_cdp(profile_id, auto_start=auto_start)
+        cdp_res = creator_ops.prepare_publish_via_cdp(
+            debug_port=port,
+            ws_endpoint=ws,
+            package=pkg,
+        )
+        return {**pkg, "browser_result": cdp_res}
+
+    def _api_check_health(self, profile_id: str, payload: dict | None = None) -> dict:
+        body = payload if isinstance(payload, dict) else {}
+        auto_start = bool(body.get("auto_start", False))
+        auto_update_status = bool(body.get("auto_update_status", True))
+        platform = str(body.get("platform") or "").strip()
+        profile, port, ws = self._resolve_or_start_cdp(profile_id, auto_start=auto_start)
+        if not platform:
+            platform = str(profile.get("platform") or "").strip()
+        endpoint = ws or (f"http://127.0.0.1:{int(port)}" if port else "")
+        if not endpoint:
+            raise api_server.APIError("Profile is running without a CDP endpoint", 409)
+
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.connect_over_cdp(endpoint)
+            contexts = list(browser.contexts or [])
+            if not contexts:
+                raise api_server.APIError("No active BrowserContext found over CDP", 409)
+            ctx = contexts[0]
+            pages = list(ctx.pages or [])
+            page = pages[-1] if pages else ctx.new_page()
+            target_url = str(body.get("url") or "").strip()
+            if target_url:
+                page.goto(target_url, wait_until="domcontentloaded", timeout=int(body.get("timeout_ms") or 20000))
+            verdict = creator_ops.check_page_health_playwright(page, platform=platform)
+
+        if auto_update_status and verdict.get("suggested_account_status"):
+            suggested = str(verdict["suggested_account_status"])
+
+            def _apply_status() -> None:
+                target = self.store.get(profile_id)
+                if target is not None:
+                    target["account_status"] = suggested
+                    self.store.save()
+                    self._refresh(profile_id)
+                    self._update_inspector()
+
+            self._run_on_ui_thread(_apply_status)
+
+        return {"ok": True, "profile_id": profile_id, **verdict}
 
     def _clean_profile_caches_ui(self) -> None:
         if not self._require("profile.edit"):
@@ -6528,67 +7452,84 @@ class CloakManager(tk.Tk):
                 "maintenance.clean_caches",
                 detail=f"reclaimed_mb={res['reclaimed_mb']}; profiles={res['cleaned_profiles']}; skipped={len(res['skipped_locked'])}",
             )
-            self.after(
-                0,
-                lambda: (
-                    self.status_var.set(f"Đã giải phóng {res['reclaimed_mb']:.1f} MB cache ({res['cleaned_profiles']} hồ sơ)."),
-                    messagebox.showinfo(
-                        "Dọn cache hoàn tất",
-                        f"Đã giải phóng: {res['reclaimed_mb']:.1f} MB ({res['removed_files']:,} file)\n"
-                        f"Số hồ sơ đã dọn: {res['cleaned_profiles']}\n"
-                        f"Bỏ qua (đang mở/khóa): {len(res['skipped_locked'])}",
-                        parent=self,
-                    ),
-                ),
-            )
+            def _finish_clean() -> None:
+                if self.closing or self._destroyed:
+                    return
+                self.status_var.set(
+                    f"Đã giải phóng {res['reclaimed_mb']:.1f} MB cache ({res['cleaned_profiles']} hồ sơ)."
+                )
+                messagebox.showinfo(
+                    "Dọn cache hoàn tất",
+                    f"Đã giải phóng: {res['reclaimed_mb']:.1f} MB ({res['removed_files']:,} file)\n"
+                    f"Số hồ sơ đã dọn: {res['cleaned_profiles']}\n"
+                    f"Bỏ qua (đang mở/khóa): {len(res['skipped_locked'])}",
+                    parent=self,
+                )
+
+            with contextlib.suppress(tk.TclError, RuntimeError):
+                self.after(0, _finish_clean)
 
         threading.Thread(target=_work, daemon=True).start()
 
     def _diversify_fingerprints_ui(self) -> None:
         if not self._require("profile.edit"):
             return
-        targets = [
-            p
-            for p in self.store.profiles
-            if not (p.get("fp_gpu_renderer") or p.get("fp_screen_width") or p.get("fp_hardware_concurrency"))
-        ]
-        if not targets:
-            messagebox.showinfo(
+        profiles = self.store.profiles
+        if not profiles:
+            messagebox.showinfo("Chưa có hồ sơ", "Danh sách hồ sơ đang trống.", parent=self)
+            return
+
+        seen_sigs: set[tuple] = set()
+        missing_count = 0
+        duplicate_count = 0
+        for prof in profiles:
+            if not fingerprint_pool.has_configured_hardware(prof):
+                missing_count += 1
+            else:
+                sig = fingerprint_pool.profile_hardware_signature(prof)
+                if sig in seen_sigs:
+                    duplicate_count += 1
+                else:
+                    seen_sigs.add(sig)
+
+        force_all = False
+        if missing_count == 0 and duplicate_count == 0:
+            if not messagebox.askyesno(
                 "Đã đa dạng hóa",
-                "Tất cả hồ sơ đều đã có cấu hình phần cứng (GPU/RAM/Màn hình) riêng.",
+                f"Toàn bộ {len(profiles)} hồ sơ đã có phần cứng riêng biệt (0 trùng lặp).\n\n"
+                "Bạn có muốn XÁO TRỘN & LÀM MỚI LẠI cấu hình (GPU, CPU, RAM, Màn hình, DPR, "
+                "Storage Quota, Taskbar, Color Scheme, WebRTC, Win/Mac/Linux) cho tất cả hồ sơ?\n\n"
+                "Giữ nguyên tuyệt đối fingerprint_seed, cookie và phiên đăng nhập.",
                 parent=self,
-            )
-            return
-        if not messagebox.askyesno(
-            "Đa dạng hóa phần cứng (FP)",
-            f"Gán cấu hình phần cứng Windows thực tế (GPU, CPU cores, RAM, độ phân giải, brand) "
-            f"cho {len(targets)} hồ sơ chưa có override?\n\n"
-            "Giữ nguyên tuyệt đối fingerprint_seed, cookie và phiên đăng nhập.",
-            parent=self,
-        ):
-            return
-        fp_keys = (
-            "fp_brand",
-            "fp_brand_version",
-            "fp_platform_version",
-            "fp_gpu_vendor",
-            "fp_gpu_renderer",
-            "fp_hardware_concurrency",
-            "fp_device_memory",
-            "fp_screen_width",
-            "fp_screen_height",
+            ):
+                return
+            force_all = True
+        else:
+            if not messagebox.askyesno(
+                "Đa dạng hóa phần cứng (FP)",
+                f"Phát hiện {missing_count} hồ sơ chưa có phần cứng và {duplicate_count} hồ sơ bị trùng phần cứng.\n\n"
+                "Hệ thống sẽ gán/sửa cấu hình phần cứng & thông số mở rộng (GPU, CPU, RAM, Màn hình, DPR, "
+                "Taskbar, Storage Quota, Color Scheme, WebRTC Policy, Brand) không trùng lặp.\n"
+                "Giữ nguyên tuyệt đối fingerprint_seed, cookie và phiên đăng nhập.",
+                parent=self,
+            ):
+                return
+
+        res = core.diversify_profiles(
+            self.store,
+            force_duplicates=True,
+            force_all=force_all,
+            include_params=True,
         )
-        for idx, prof in enumerate(targets):
-            preset = fingerprint_pool.list_device_presets(device_mode="desktop", persona="windows")
-            chosen = preset[idx % len(preset)] if preset else fingerprint_pool.pick_smart_device_config()
-            for key in fp_keys:
-                if key in chosen:
-                    prof[key] = chosen[key]
-        self.store.save()
-        core.audit("fingerprint.diversify", detail=f"updated={len(targets)}")
+        core.audit(
+            "fingerprint.diversify",
+            detail=f"updated={res['updated']} missing={res['filled_missing']} dupes={res['repaired_duplicates']} all={force_all}",
+        )
         self._refresh()
         self._update_inspector()
-        self.status_var.set(f"Đã đa dạng hóa phần cứng cho {len(targets)} hồ sơ.")
+        self.status_var.set(
+            f"Đã đa dạng hóa {res['updated']} hồ sơ (mới: {res['filled_missing']}, sửa trùng: {res['repaired_duplicates']})."
+        )
 
     def _clear_stale_errors_ui(self) -> None:
         if not self._require("profile.edit"):
@@ -6624,6 +7565,7 @@ class CloakManager(tk.Tk):
             on_workflow_sync=self._api_workflow_sync,
             on_health_details=self._api_health_details,
             on_sync_platforms=self._api_sync_platforms,
+            on_diversify_fingerprints=self._api_diversify_fingerprints,
             on_clean_caches=self._api_clean_caches,
             on_analytics_summary=self._api_analytics_summary,
             on_analytics_history=self._api_analytics_history,
@@ -6632,6 +7574,21 @@ class CloakManager(tk.Tk):
             on_get_warmup_schedule=self._api_get_warmup_schedule,
             on_update_warmup_schedule=self._api_update_warmup_schedule,
             on_affiliate_clip=self._api_affiliate_clip,
+            on_list_affiliate_links=self._api_list_affiliate_links,
+            on_upsert_affiliate_link=self._api_upsert_affiliate_link,
+            on_list_contents=self._api_list_contents,
+            on_upsert_content=self._api_upsert_content,
+            on_analytics_collect=self._api_analytics_collect,
+            on_analytics_insights=self._api_analytics_insights,
+            on_plan_campaign=self._api_plan_campaign,
+            on_run_campaign=self._api_run_campaign,
+            on_run_cookie_robot=self._api_run_cookie_robot,
+            on_list_schedules=self._api_list_schedules,
+            on_upsert_schedule=self._api_upsert_schedule,
+            on_delete_schedule=self._api_delete_schedule,
+            on_run_schedule=self._api_run_schedule,
+            on_publish_profile=self._api_publish_profile,
+            on_check_health=self._api_check_health,
             on_mcp_request=self._api_mcp_request,
             auth_token=api_cfg["token"],
         )
@@ -6748,13 +7705,21 @@ class CloakManager(tk.Tk):
         self.status_var.set(f"Đang mở {opened} hồ sơ và sẽ tự xếp lưới…")
 
         def _tile_when_ready(attempt: int = 0) -> None:
-            if not self.winfo_exists():
+            if self.closing or self._destroyed:
+                return
+            try:
+                if not self.winfo_exists():
+                    return
+            except tk.TclError:
                 return
             res = self._tile_running_windows()
             if res.get("count", 0) >= max(1, opened) or attempt >= 8:
                 self.status_var.set(f"Đã mở & xếp lưới {res.get('count', 0)} cửa sổ.")
                 return
-            self.after(900, lambda: _tile_when_ready(attempt + 1))
+            if not self.closing and not self._destroyed:
+                with contextlib.suppress(tk.TclError):
+                    if self.winfo_exists():
+                        self.after(900, lambda: _tile_when_ready(attempt + 1))
 
         self.after(1600, _tile_when_ready)
 
@@ -6823,9 +7788,21 @@ class CloakManager(tk.Tk):
                         proc = subprocess.Popen(cmd, creationflags=flags)
                         proc.wait()
                 except Exception as exc:
-                    self.after(0, lambda e=exc: messagebox.showerror("Lỗi phiên 1 lần", str(e), parent=self))
+                    with contextlib.suppress(tk.TclError, RuntimeError):
+                        self.after(
+                            0,
+                            lambda e=exc: None
+                            if (self.closing or self._destroyed)
+                            else messagebox.showerror("Lỗi phiên 1 lần", str(e), parent=self),
+                        )
                 finally:
-                    self.after(0, lambda: self.status_var.set("Đã đóng phiên 1 lần và tự xóa sạch dữ liệu tạm."))
+                    with contextlib.suppress(tk.TclError, RuntimeError):
+                        self.after(
+                            0,
+                            lambda: None
+                            if (self.closing or self._destroyed)
+                            else self.status_var.set("Đã đóng phiên 1 lần và tự xóa sạch dữ liệu tạm."),
+                        )
 
         threading.Thread(target=_run_temp, daemon=True).start()
 
@@ -7002,6 +7979,8 @@ class CloakManager(tk.Tk):
         FingerprintReportDialog(self, report)
 
     def _offer_session_recovery(self) -> None:
+        if self.closing or self._destroyed:
+            return
         allowed = [
             profile
             for profile in self.store.profiles
@@ -7455,6 +8434,8 @@ class CloakManager(tk.Tk):
             self.resource_label.configure(foreground=_status_fg(kind, self))
 
     def _update_readiness(self) -> None:
+        if self.closing or self._destroyed:
+            return
         try:
             report = core.startup_readiness(self.store, self.proxy_store)
             self.readiness_report = report
@@ -7485,9 +8466,14 @@ class CloakManager(tk.Tk):
         return path
 
     def _show_config_recovery(self) -> None:
+        if self.closing or self._destroyed:
+            return
         grabbed = self.grab_current()
         if grabbed and grabbed is not self:
-            self.after(1000, self._show_config_recovery)
+            if not self.closing and not self._destroyed:
+                with contextlib.suppress(tk.TclError):
+                    if self.winfo_exists():
+                        self.after(1000, self._show_config_recovery)
             return
         restored = [
             event for event in self.config_recovery_events if event.get("status") == "restored"
@@ -7557,7 +8543,12 @@ class CloakManager(tk.Tk):
             messagebox.showerror("Không thể sửa dữ liệu", str(exc), parent=self)
 
     def _poll_resources(self) -> None:
-        if self.closing:
+        if self.closing or self._destroyed:
+            return
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
             return
         guard = core.resource_guard(
             sum(worker.is_alive() for worker in self.workers.values())
@@ -7569,46 +8560,139 @@ class CloakManager(tk.Tk):
         )
         level_kind = {"ready": "ready", "warning": "warning", "blocked": "danger"}.get(guard["level"], "muted")
         self.resource_label.configure(foreground=_status_fg(level_kind, self))
-        self.after(5000, self._poll_resources)
+        if not self.closing and not self._destroyed:
+            with contextlib.suppress(tk.TclError):
+                if self.winfo_exists():
+                    self.after(5000, self._poll_resources)
+
+    def _poll_automation_schedules(self) -> list[threading.Thread]:
+        started: list[threading.Thread] = []
+        try:
+            sched_store = automation_scheduler.AutomationScheduleStore(
+                core.DATA_ROOT / "automation_schedules.json"
+            )
+            due_list = sched_store.evaluate_due()
+            if not due_list:
+                return started
+            if not hasattr(self, "_schedule_lock"):
+                self._schedule_lock = threading.Lock()
+            if not hasattr(self, "_running_schedule_ids"):
+                self._running_schedule_ids = set()
+            store_ref = self.store
+            proxy_ref = self.proxy_store
+
+            for item in due_list:
+                sid = str(item.get("id") or "").strip()
+                if not sid:
+                    continue
+                with self._schedule_lock:
+                    if sid in self._running_schedule_ids:
+                        continue
+                    self._running_schedule_ids.add(sid)
+
+                def _run_due(sched_item: dict = item, schedule_id: str = sid) -> None:
+                    try:
+                        res = self._execute_automation_schedule(
+                            sched_item,
+                            sched_store,
+                            store=store_ref,
+                            proxy_store=proxy_ref,
+                        )
+                        core.audit(
+                            "automation_schedule.run",
+                            detail=f"{schedule_id}: {res.get('summary') or res.get('error') or 'done'}",
+                            status="ok" if res.get("ok") else "warning",
+                        )
+                    except Exception as exc:
+                        with contextlib.suppress(Exception):
+                            sched_store.mark_ran(schedule_id, summary=str(exc), status="failed")
+                        core.audit(
+                            "automation_schedule.error",
+                            detail=f"{schedule_id}: {exc}",
+                            status="error",
+                        )
+                    finally:
+                        with self._schedule_lock:
+                            self._running_schedule_ids.discard(schedule_id)
+
+                t = threading.Thread(
+                    target=_run_due,
+                    name=f"auto-sched-{sid[:12]}",
+                    daemon=True,
+                )
+                t.start()
+                started.append(t)
+        except Exception as exc:
+            core.audit("automation_schedule.poll_error", detail=str(exc), status="error")
+        return started
 
     def _poll_warmup_schedule(self) -> None:
-        if self.closing:
+        if self.closing or self._destroyed:
             return
         try:
-            sched = creator_ops.WarmupScheduleStore()
+            sched = creator_ops.WarmupScheduleStore(core.DATA_ROOT / "warmup_schedule.json")
             if not self._auto_warmup_running and sched.is_due():
                 cfg = sched.load()
                 pf_filter = str(cfg.get("platform_filter") or "Tất cả nền tảng")
                 max_p = int(cfg.get("max_profiles_per_run") or 6)
                 queue_items = warmup_presets.build_warmup_queue(
                     self.store.profiles,
-                    platform=None if pf_filter == "Tất cả nền tảng" else pf_filter,
+                    platform_filter="" if pf_filter == "Tất cả nền tảng" else pf_filter,
                     exclude_statuses=("Checkpoint", "Die"),
                 )[:max_p]
                 if queue_items:
                     self._auto_warmup_running = True
-                    sched.mark_ran(f"Đã khởi chạy tự động {len(queue_items)} hồ sơ")
-                    self.status_var.set(f"Lịch nuôi tự động: đang mở hàng đợi cho {len(queue_items)} hồ sơ…")
-                    dlg = WarmupQueueDialog(
-                        self,
-                        self.store,
-                        self.proxy_store,
-                        selected_ids=[p["id"] for p in queue_items],
-                        active_workers=self.workers,
-                        assigned_profile_ids=self.assigned_profile_ids,
-                        on_updated=self._refresh,
-                    )
-                    dlg.only_selected_var.set(True)
-                    dlg.concurrency_var.set(int(cfg.get("concurrency") or 2))
-                    dlg.headless_var.set(bool(cfg.get("headless", False)))
-                    dlg._refresh_queue()
-                    dlg._start_queue()
-                    self._auto_warmup_running = False
+                    try:
+                        sched.mark_ran(f"Đã khởi chạy tự động {len(queue_items)} hồ sơ")
+                        self.status_var.set(f"Lịch nuôi tự động: đang mở hàng đợi cho {len(queue_items)} hồ sơ…")
+                        dlg = WarmupQueueDialog(
+                            self,
+                            self.store,
+                            self.proxy_store,
+                            selected_ids=[p["id"] for p in queue_items],
+                            active_workers=self.workers,
+                            assigned_profile_ids=self.assigned_profile_ids,
+                            on_updated=self._refresh,
+                        )
+                        dlg.only_selected_var.set(True)
+                        dlg.concurrency_var.set(int(cfg.get("concurrency") or 2))
+                        dlg.headless_var.set(bool(cfg.get("headless", False)))
+                        dlg._refresh_queue()
+                        dlg._start_queue()
+                    except Exception:
+                        self._auto_warmup_running = False
+                        raise
+
+                    done_evt = threading.Event()
+                    if hasattr(dlg, "bind"):
+                        with contextlib.suppress(Exception):
+                            dlg.bind("<Destroy>", lambda _e: done_evt.set(), add="+")
+
+                    def _warmup_worker_wait() -> None:
+                        try:
+                            while not self.closing and not done_evt.is_set():
+                                running_flag = getattr(dlg, "_running", False)
+                                if type(running_flag) is not bool or not running_flag:
+                                    break
+                                done_evt.wait(0.25)
+                        finally:
+                            self._auto_warmup_running = False
+
+                    t = threading.Thread(target=_warmup_worker_wait, name="auto-warmup-wait", daemon=True)
+                    self._auto_warmup_thread = t
+                    t.start()
                 else:
                     sched.mark_ran("Không có hồ sơ phù hợp để nuôi hôm nay")
-        except Exception:
-            self._auto_warmup_running = False
-        self.after(60000, self._poll_warmup_schedule)
+        except Exception as exc:
+            core.audit("warmup_schedule.poll_error", detail=str(exc), status="error")
+
+        if self.closing or self._destroyed:
+            return
+        self._poll_automation_schedules()
+        if not self.closing and not self._destroyed:
+            with contextlib.suppress(tk.TclError):
+                if self.winfo_exists():
+                    self.after(60000, self._poll_warmup_schedule)
 
     def _update_browser(self) -> None:
         if not self._require("browser.update"):
@@ -7678,7 +8762,16 @@ class CloakManager(tk.Tk):
         threading.Thread(target=rollback_work, daemon=True).start()
 
     def _poll_events(self) -> None:
+        if self._destroyed:
+            return
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
         while True:
+            if self._destroyed:
+                return
             try:
                 kind, profile_id, detail = self.events.get_nowait()
             except queue.Empty:
@@ -7956,13 +9049,29 @@ class CloakManager(tk.Tk):
                 self._update_readiness()
             self._refresh(profile_id if profile_id and self.tree.exists(profile_id) else None)
 
+        if self._destroyed:
+            return
         if self.closing:
             if not any(worker.is_alive() for worker in self.workers.values()):
                 self.destroy()
                 return
-        self.after(200, self._poll_events)
+        with contextlib.suppress(tk.TclError):
+            if not self._destroyed and self.winfo_exists():
+                self.after(200, self._poll_events)
+
+    def _cancel_pending_after_timers(self) -> None:
+        # Cancel pending Tcl after timers without calling self.after_cancel(),
+        # which deletes script commands globally while leaving child _tclCommands intact.
+        with contextlib.suppress(Exception):
+            for after_id in self.tk.splitlist(self.tk.call("after", "info")):
+                with contextlib.suppress(Exception):
+                    self.tk.call("after", "cancel", after_id)
 
     def destroy(self) -> None:
+        if getattr(self, "_destroyed", False):
+            return
+        self.closing = True
+        self._cancel_pending_after_timers()
         sync = getattr(self, "window_synchronizer", None)
         if sync is not None:
             with contextlib.suppress(Exception):
@@ -7975,7 +9084,9 @@ class CloakManager(tk.Tk):
         workers = getattr(self, "workers", {})
         if journal and not any(worker.is_alive() for worker in workers.values()):
             journal.mark_clean()
+        self._destroyed = True
         super().destroy()
+        self._cancel_pending_after_timers()
 
     def _request_close(self) -> None:
         active = [worker for worker in self.workers.values() if worker.is_alive()]
@@ -9309,6 +10420,34 @@ def run_interactive_app(*, team_mode: bool, ui_smoke: bool) -> int:
     return 0
 
 
+def run_install_mcp_cli(
+    client: str,
+    *,
+    http: bool = False,
+    dry_run: bool = False,
+    workspace: str = "",
+) -> int:
+    transport = "http" if http else "stdio"
+    kwargs: dict[str, object] = {
+        "transport": transport,
+        "workspace_dir": workspace.strip() or None,
+        "dry_run": bool(dry_run),
+        "api_config_loader": core.load_api_config,
+    }
+    if getattr(sys, "frozen", False):
+        kwargs["exe_path"] = sys.executable
+    else:
+        kwargs["python_exe"] = sys.executable
+        kwargs["app_dir"] = str(core.APP_ROOT)
+    try:
+        result = mcp_config_writer.write_mcp_client_config(client, **kwargs)
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=APP_NAME)
     parser.add_argument("--smoke-test", action="store_true")
@@ -9347,9 +10486,37 @@ def main() -> int:
         action="store_true",
         help="Chạy MCP stdio server (Model Context Protocol) cho AI Agents.",
     )
+    parser.add_argument(
+        "--install-mcp",
+        dest="install_mcp",
+        metavar="CLIENT",
+        help="Cài đặt cấu hình MCP vào client (antigravity, cursor, claude_desktop, claude_code).",
+    )
+    parser.add_argument(
+        "--http",
+        action="store_true",
+        help="Dùng kèm --install-mcp để cài transport Streamable HTTP (/mcp) thay cho stdio.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Dùng kèm --install-mcp để xem trước JSON cấu hình mà không ghi file.",
+    )
+    parser.add_argument(
+        "--workspace",
+        default="",
+        help="Thư mục workspace dùng kèm --install-mcp cho cursor hoặc claude_code.",
+    )
     args = parser.parse_args()
     if args.mcp:
         return cloak_mcp_server.main()
+    if args.install_mcp:
+        return run_install_mcp_cli(
+            args.install_mcp,
+            http=bool(args.http),
+            dry_run=bool(args.dry_run),
+            workspace=str(args.workspace or ""),
+        )
     if args.smoke_test:
         return run_smoke_test()
     if args.backup_smoke_test:

@@ -2,8 +2,10 @@
 
 var popupState = {
   items: [],
+  hubLinks: [],
   config: null,
-  settings: null
+  settings: null,
+  activeTab: "basket"
 };
 
 function showStatus(text, isErr) {
@@ -25,6 +27,7 @@ function safeImageUrl(rawUrl) {
 function populateDropdowns() {
   var nicheSel = document.getElementById("niche-select");
   var niches = [
+    { id: "home_appliances", name: "Gia dụng & Thiết bị nhà" },
     { id: "kitchen_gadgets", name: "Đồ gia dụng & Nhà bếp" },
     { id: "health_wellness", name: "Sức khoẻ & Thảo mộc" },
     { id: "beauty_skincare", name: "Làm đẹp & Skincare" },
@@ -47,7 +50,30 @@ function populateDropdowns() {
 
   if (popupState.items.length && window.AffiliateNicheMatcher) {
     var guess = window.AffiliateNicheMatcher.suggestNicheAndTemplate(popupState.items[0].title);
-    nicheSel.value = guess.niche_id;
+    if (nicheSel.querySelector('option[value="' + guess.niche_id + '"]')) {
+      nicheSel.value = guess.niche_id;
+    }
+  }
+}
+
+function switchTab(tabName) {
+  popupState.activeTab = tabName === "hub" ? "hub" : "basket";
+  var basketBtn = document.getElementById("tab-basket-btn");
+  var hubBtn = document.getElementById("tab-hub-btn");
+  var basketView = document.getElementById("view-basket");
+  var hubView = document.getElementById("view-hub");
+
+  if (popupState.activeTab === "hub") {
+    basketBtn.classList.remove("active");
+    hubBtn.classList.add("active");
+    basketView.style.display = "none";
+    hubView.style.display = "block";
+    loadHubLinks();
+  } else {
+    hubBtn.classList.remove("active");
+    basketBtn.classList.add("active");
+    hubView.style.display = "none";
+    basketView.style.display = "block";
   }
 }
 
@@ -87,9 +113,13 @@ function renderBasket() {
 
     var priceTxt = item.price != null ? Number(item.price).toLocaleString("vi-VN") + "đ" : "N/A";
     var commTxt = item.commission_rate != null ? ((item.commission_rate * 100).toFixed(1) + "%") : "?%";
+    var subParts = [priceTxt, "HH " + commTxt];
+    if (item.sales_volume != null) {
+      subParts.push("Bán " + Number(item.sales_volume).toLocaleString("vi-VN"));
+    }
     var subDiv = document.createElement("div");
     subDiv.className = "prod-sub";
-    subDiv.textContent = priceTxt + " · HH " + commTxt;
+    subDiv.textContent = subParts.join(" · ");
     meta.appendChild(subDiv);
 
     var inp = document.createElement("input");
@@ -130,6 +160,116 @@ function renderBasket() {
   }
 }
 
+function renderHubLinks() {
+  var listEl = document.getElementById("hub-links-list");
+  var countEl = document.getElementById("hub-count");
+  var q = String(document.getElementById("hub-search").value || "").trim().toLowerCase();
+  var filtered = popupState.hubLinks.filter(function (link) {
+    if (!q) return true;
+    var hay = [
+      link.name,
+      link.network,
+      link.base_url,
+      link.commission_note,
+      link.default_utm_campaign
+    ].join(" ").toLowerCase();
+    return hay.indexOf(q) !== -1;
+  });
+
+  countEl.textContent = String(filtered.length);
+  listEl.textContent = "";
+
+  if (!filtered.length) {
+    var empty = document.createElement("div");
+    empty.style.color = "#64748b";
+    empty.style.textAlign = "center";
+    empty.style.padding = "18px 8px";
+    empty.textContent = popupState.hubLinks.length
+      ? "Không có link nào khớp từ khóa."
+      : "Chưa có link Affiliate nào trên Hub (hoặc bấm 🔄 Tải từ Hub).";
+    listEl.appendChild(empty);
+    return;
+  }
+
+  filtered.forEach(function (link) {
+    var row = document.createElement("div");
+    row.className = "prod-row";
+
+    var meta = document.createElement("div");
+    meta.className = "prod-meta";
+
+    var titleDiv = document.createElement("div");
+    titleDiv.className = "prod-title";
+    titleDiv.title = String(link.name || "");
+    titleDiv.textContent = String(link.name || "Offer");
+    meta.appendChild(titleDiv);
+
+    var infoParts = [String(link.network || "Khác")];
+    if (link.commission_note) infoParts.push(String(link.commission_note));
+    var md = link.metadata && typeof link.metadata === "object" ? link.metadata : {};
+    if (md.niche_id) infoParts.push("Ngách: " + md.niche_id);
+
+    var subDiv = document.createElement("div");
+    subDiv.className = "prod-sub";
+    subDiv.textContent = infoParts.join(" · ");
+    meta.appendChild(subDiv);
+
+    var urlDiv = document.createElement("div");
+    urlDiv.className = "prod-sub";
+    urlDiv.style.color = "#60a5fa";
+    urlDiv.textContent = String(link.base_url || "");
+    meta.appendChild(urlDiv);
+
+    row.appendChild(meta);
+
+    var copyBtn = document.createElement("button");
+    copyBtn.className = "btn btn-ghost";
+    copyBtn.style.flex = "0 0 auto";
+    copyBtn.style.padding = "4px 7px";
+    copyBtn.textContent = "📋";
+    copyBtn.title = "Sao chép URL";
+    copyBtn.addEventListener("click", function () {
+      var u = String(link.base_url || "");
+      if (!u) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(u).then(function () {
+          showStatus("Đã copy link: " + u, false);
+        }).catch(function () {
+          showStatus("Link: " + u, false);
+        });
+      } else {
+        showStatus("Link: " + u, false);
+      }
+    });
+    row.appendChild(copyBtn);
+
+    listEl.appendChild(row);
+  });
+}
+
+function loadHubLinks() {
+  chrome.runtime.sendMessage({ type: "EXT_FETCH_HUB_LINKS" }, function (resp) {
+    if (chrome.runtime.lastError || !resp || !resp.ok) {
+      var errMsg = (resp && resp.error) || (chrome.runtime.lastError && chrome.runtime.lastError.message) || "Không tải được danh sách từ Hub.";
+      showStatus(errMsg, true);
+      renderHubLinks();
+      return;
+    }
+    popupState.hubLinks = Array.isArray(resp.links) ? resp.links : [];
+    renderHubLinks();
+    showStatus("Đã tải " + popupState.hubLinks.length + " link Affiliate từ Hub.", false);
+  });
+}
+
+function applySettingsToForm(settings) {
+  if (!settings) return;
+  popupState.settings = settings;
+  document.getElementById("hub-url").value = settings.hubUrl || "http://127.0.0.1:19995";
+  document.getElementById("ext-token").value = settings.extensionToken || "";
+  document.getElementById("sub-id").value = settings.subId || "";
+  document.getElementById("mode-select").value = settings.defaultMode || "create_job";
+}
+
 function loadConfigFromHub() {
   var pill = document.getElementById("conn-pill");
   chrome.runtime.sendMessage({ type: "EXT_GET_CONFIG" }, function (resp) {
@@ -137,11 +277,7 @@ function loadConfigFromHub() {
       pill.className = "pill err";
       pill.textContent = "API chưa kết nối";
       if (resp && resp.settings) {
-        popupState.settings = resp.settings;
-        document.getElementById("hub-url").value = resp.settings.hubUrl || "http://127.0.0.1:19995";
-        document.getElementById("ext-token").value = resp.settings.extensionToken || "";
-        document.getElementById("sub-id").value = resp.settings.subId || "";
-        document.getElementById("mode-select").value = resp.settings.defaultMode || "create_job";
+        applySettingsToForm(resp.settings);
       }
       populateDropdowns();
       showStatus((resp && resp.error) || "Chưa kết nối được DuzkBrowser API (127.0.0.1:19995).", true);
@@ -149,11 +285,7 @@ function loadConfigFromHub() {
     }
 
     popupState.config = resp.config;
-    popupState.settings = resp.settings;
-    document.getElementById("hub-url").value = resp.settings.hubUrl;
-    document.getElementById("ext-token").value = resp.settings.extensionToken;
-    document.getElementById("sub-id").value = resp.settings.subId || "";
-    document.getElementById("mode-select").value = resp.settings.defaultMode || "create_job";
+    applySettingsToForm(resp.settings);
 
     pill.className = "pill ok";
     pill.textContent = "DuzkBrowser Online · " + (resp.config.active_profiles || 0) + " đang mở";
@@ -171,9 +303,59 @@ document.addEventListener("DOMContentLoaded", function () {
 
   loadConfigFromHub();
 
+  document.getElementById("tab-basket-btn").addEventListener("click", function () {
+    switchTab("basket");
+  });
+
+  document.getElementById("tab-hub-btn").addEventListener("click", function () {
+    switchTab("hub");
+  });
+
+  document.getElementById("refresh-hub-btn").addEventListener("click", function () {
+    loadHubLinks();
+  });
+
+  document.getElementById("hub-search").addEventListener("input", function () {
+    renderHubLinks();
+  });
+
   document.getElementById("toggle-settings").addEventListener("click", function () {
     var p = document.getElementById("settings-panel");
     p.style.display = p.style.display === "none" ? "block" : "none";
+  });
+
+  document.getElementById("pair-pin-btn").addEventListener("click", function () {
+    var pin = document.getElementById("pairing-pin").value.trim();
+    var hubUrl = document.getElementById("hub-url").value.trim() || "http://127.0.0.1:19995";
+    showStatus("Đang ghép đôi với DuzkBrowser Hub...", false);
+    chrome.runtime.sendMessage({ type: "EXT_PAIR_WITH_PIN", pin: pin, hubUrl: hubUrl }, function (resp) {
+      if (chrome.runtime.lastError || !resp || !resp.ok) {
+        showStatus((resp && resp.error) || "Ghép đôi PIN thất bại.", true);
+        return;
+      }
+      applySettingsToForm(resp.settings);
+      document.getElementById("pairing-pin").value = "";
+      showStatus("✔ Ghép đôi PIN thành công! Đã lưu token kết nối Hub.", false);
+      loadConfigFromHub();
+    });
+  });
+
+  document.getElementById("import-pairing-json-btn").addEventListener("click", function () {
+    var rawJson = document.getElementById("pairing-json").value.trim();
+    if (!rawJson) {
+      showStatus("Hãy dán chuỗi JSON ghép đôi trước.", true);
+      return;
+    }
+    chrome.runtime.sendMessage({ type: "EXT_IMPORT_PAIRING_JSON", rawJson: rawJson }, function (resp) {
+      if (chrome.runtime.lastError || !resp || !resp.ok) {
+        showStatus((resp && resp.error) || "Nhập JSON ghép đôi thất bại.", true);
+        return;
+      }
+      applySettingsToForm(resp.settings);
+      document.getElementById("pairing-json").value = "";
+      showStatus("✔ Đã nhập cấu hình ghép đôi từ JSON!", false);
+      loadConfigFromHub();
+    });
   });
 
   document.getElementById("save-settings").addEventListener("click", function () {

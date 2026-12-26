@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import hmac
+import inspect
+import ipaddress
 import json
 import logging
+import re
+import secrets
 import socket
 import threading
+import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
@@ -118,6 +123,7 @@ def build_api_schema(base_url: str = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}") ->
             {"method": "POST", "path": "/api/v2/proxies", "summary": "Create proxy"},
             {"method": "POST", "path": "/api/v2/proxies/{id}/test", "summary": "Test proxy health & IP"},
             {"method": "POST", "path": "/api/v2/profiles/sync-platforms", "summary": "Sync platform & tags from detected accounts"},
+            {"method": "POST", "path": "/api/v2/profiles/diversify-fingerprints", "summary": "Diversify real-device hardware and runtime fingerprint parameters without altering seeds/cookies"},
             {"method": "POST", "path": "/api/v2/maintenance/clean-caches", "summary": "Clean disposable Chromium caches safely"},
             {"method": "GET", "path": "/api/v2/analytics/summary", "summary": "Get channel KPI summary with growth deltas"},
             {"method": "GET", "path": "/api/v2/analytics/history", "query": ["profile_id", "platform", "limit"], "summary": "List channel KPI history snapshots"},
@@ -126,9 +132,167 @@ def build_api_schema(base_url: str = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}") ->
             {"method": "GET", "path": "/api/v2/warmup-schedule", "summary": "Get daily auto-warmup schedule & today summary"},
             {"method": "POST", "path": "/api/v2/warmup-schedule", "summary": "Update daily auto-warmup schedule"},
             {"method": "POST", "path": "/api/v2/affiliate/clip", "summary": "Save clipped product/affiliate link from extension into AffiliateLinkStore/ContentStore"},
+            {"method": "POST", "path": "/api/v2/affiliate/pair-code", "summary": "Generate a short-lived 6-digit pairing PIN for Affiliate Clipper extension"},
+            {"method": "POST", "path": "/api/v2/affiliate/pair", "auth": "loopback-pin", "summary": "Exchange 6-digit pairing PIN from loopback extension for hubUrl and extensionToken"},
+            {"method": "GET", "path": "/api/v2/affiliate/links", "query": ["network"], "summary": "List saved affiliate links"},
+            {"method": "POST", "path": "/api/v2/affiliate/links", "summary": "Create or update an affiliate link"},
+            {"method": "GET", "path": "/api/v2/contents", "query": ["platform"], "summary": "List saved content templates"},
+            {"method": "POST", "path": "/api/v2/contents", "summary": "Create or update a content template"},
+            {"method": "POST", "path": "/api/v2/analytics/collect", "summary": "Collect channel KPIs via CDP for one or multiple profiles"},
+            {"method": "GET", "path": "/api/v2/analytics/insights", "summary": "Compute portfolio totals, engagement rates, top movers, and channel alerts"},
+            {"method": "GET", "path": "/api/v2/campaigns/{id}/plan", "summary": "Preview anti-duplicate task plan for a campaign"},
+            {"method": "POST", "path": "/api/v2/campaigns/{id}/run", "summary": "Execute a saved seeding/affiliate campaign"},
+            {"method": "POST", "path": "/api/v2/cookie-robot/run", "summary": "Run Cookie Robot trust-building batch across profiles"},
+            {"method": "GET", "path": "/api/v2/schedules", "query": ["enabled_only", "target_type"], "summary": "List automation schedules"},
+            {"method": "POST", "path": "/api/v2/schedules", "summary": "Create or update an automation schedule"},
+            {"method": "DELETE", "path": "/api/v2/schedules/{id}", "summary": "Delete an automation schedule"},
+            {"method": "POST", "path": "/api/v2/schedules/{id}/run", "summary": "Trigger an automation schedule immediately"},
+            {"method": "POST", "path": "/api/v2/profiles/{id}/publish", "summary": "Build or pre-fill a multi-channel social post package for a profile"},
+            {"method": "POST", "path": "/api/v2/profiles/{id}/health", "summary": "Check account health (Live/Checkpoint/Restricted/Die) on a running profile"},
             {"method": "POST", "path": "/mcp", "summary": "Streamable HTTP JSON-RPC 2.0 MCP endpoint (2025-06-18/2026)"},
         ],
     }
+
+
+def _is_loopback_client(client_address: tuple[Any, ...] | None) -> bool:
+    """Return True if the TCP peer address is loopback (127.0.0.1, ::1, or localhost)."""
+    if not client_address:
+        return False
+    addr = str(client_address[0] or "").strip().lower()
+    if addr in ("127.0.0.1", "::1", "localhost"):
+        return True
+    if addr.startswith("::ffff:"):
+        addr = addr[len("::ffff:") :]
+    try:
+        return ipaddress.ip_address(addr).is_loopback
+    except ValueError:
+        return False
+
+
+def _call_optional_args(cb: Callable[..., Any], *candidate_args: Any) -> Any:
+    """Call *cb* with as many *candidate_args* as its signature explicitly accepts."""
+    try:
+        sig = inspect.signature(cb)
+    except (TypeError, ValueError):
+        return cb(*candidate_args)
+    params = list(sig.parameters.values())
+    if any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params):
+        return cb(*candidate_args)
+    pos_count = sum(
+        1
+        for p in params
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    )
+    return cb(*candidate_args[:pos_count])
+
+
+class PairingCodeStore:
+    """Thread-safe 6-digit single-use pairing PIN store with TTL and brute-force lockout."""
+
+    def __init__(
+        self,
+        *,
+        ttl_seconds: float = 120.0,
+        max_attempts: int = 5,
+        lockout_seconds: float = 300.0,
+        time_fn: Callable[[], float] | None = None,
+    ) -> None:
+        self.ttl_seconds = max(10.0, float(ttl_seconds))
+        self.max_attempts = max(1, int(max_attempts))
+        self.lockout_seconds = max(10.0, float(lockout_seconds))
+        self._time_fn = time_fn or time.monotonic
+        self._lock = threading.Lock()
+        self._active_code: str | None = None
+        self._expires_at: float = 0.0
+        self._failed_attempts: int = 0
+        self._locked_until: float = 0.0
+
+    def generate(self) -> dict[str, Any]:
+        """Issue a fresh 6-digit numeric PIN and reset lockout state."""
+        now = self._time_fn()
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        with self._lock:
+            self._active_code = code
+            self._expires_at = now + self.ttl_seconds
+            self._failed_attempts = 0
+            self._locked_until = 0.0
+        ttl_int = int(self.ttl_seconds)
+        return {
+            "ok": True,
+            "code": code,
+            "pin": code,
+            "expires_in": ttl_int,
+            "ttl_seconds": ttl_int,
+        }
+
+    def consume(self, pin: str) -> dict[str, Any]:
+        """Verify and single-use consume *pin*; locks out after max_attempts failures."""
+        clean = str(pin or "").strip()
+        now = self._time_fn()
+        with self._lock:
+            if self._locked_until > now:
+                retry_after = max(1, int(self._locked_until - now))
+                return {
+                    "ok": False,
+                    "status_code": int(HTTPStatus.TOO_MANY_REQUESTS),
+                    "error": "Too many failed pairing attempts; pairing temporarily locked.",
+                    "locked": True,
+                    "retry_after": retry_after,
+                    "attempts_remaining": 0,
+                }
+
+            if self._locked_until and self._locked_until <= now:
+                self._locked_until = 0.0
+                self._failed_attempts = 0
+
+            if self._active_code is None:
+                self._failed_attempts += 1
+                locked = self._failed_attempts >= self.max_attempts
+                if locked:
+                    self._locked_until = now + self.lockout_seconds
+                return {
+                    "ok": False,
+                    "status_code": int(HTTPStatus.UNAUTHORIZED),
+                    "error": "No active pairing PIN (already used or not generated).",
+                    "locked": locked,
+                    "attempts_remaining": max(0, self.max_attempts - self._failed_attempts),
+                }
+
+            if now >= self._expires_at:
+                self._active_code = None
+                self._failed_attempts += 1
+                locked = self._failed_attempts >= self.max_attempts
+                if locked:
+                    self._locked_until = now + self.lockout_seconds
+                return {
+                    "ok": False,
+                    "status_code": int(HTTPStatus.UNAUTHORIZED),
+                    "error": "Pairing PIN has expired.",
+                    "expired": True,
+                    "locked": locked,
+                    "attempts_remaining": max(0, self.max_attempts - self._failed_attempts),
+                }
+
+            valid_fmt = bool(re.fullmatch(r"\d{6}", clean))
+            if not valid_fmt or not hmac.compare_digest(clean, self._active_code):
+                self._failed_attempts += 1
+                locked = self._failed_attempts >= self.max_attempts
+                if locked:
+                    self._locked_until = now + self.lockout_seconds
+                    self._active_code = None
+                return {
+                    "ok": False,
+                    "status_code": int(HTTPStatus.UNAUTHORIZED),
+                    "error": "Invalid pairing PIN.",
+                    "locked": locked,
+                    "attempts_remaining": max(0, self.max_attempts - self._failed_attempts),
+                }
+
+            self._active_code = None
+            self._expires_at = 0.0
+            self._failed_attempts = 0
+            self._locked_until = 0.0
+            return {"ok": True, "status_code": int(HTTPStatus.OK)}
 
 
 def is_allowed_origin(origin: str | None) -> bool:
@@ -290,7 +454,8 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
         path, query = _normalize_path(self.path)
         api = self.server.api_server
 
-        if not self._is_authorized(api):
+        is_loopback_pair = path == "/api/v2/affiliate/pair" and method == "POST"
+        if not is_loopback_pair and not self._is_authorized(api):
             self._send_json(
                 HTTPStatus.UNAUTHORIZED,
                 {"ok": False, "error": "Unauthorized: valid Bearer token required"},
@@ -299,6 +464,46 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
             return
 
         try:
+            if path == "/api/v2/affiliate/pair":
+                if method != "POST":
+                    self._method_not_allowed(method)
+                    return
+                if not _is_loopback_client(self.client_address):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"ok": False, "error": "Forbidden: loopback client required for pairing"},
+                    )
+                    return
+                body = self._read_json_body()
+                pin = str(body.get("pin") or body.get("code") or body.get("pair_code") or "").strip()
+                res = api.pairing_store.consume(pin)
+                if not res.get("ok"):
+                    status_code = int(res.get("status_code") or HTTPStatus.UNAUTHORIZED)
+                    err_payload = {k: v for k, v in res.items() if k != "status_code"}
+                    extra_headers = (
+                        {"Retry-After": str(res["retry_after"])}
+                        if status_code == HTTPStatus.TOO_MANY_REQUESTS and res.get("retry_after")
+                        else None
+                    )
+                    self._send_json(status_code, err_payload, extra_headers=extra_headers)
+                    return
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "hubUrl": api.base_url,
+                        "extensionToken": api.auth_token or "",
+                    },
+                )
+                return
+
+            if path == "/api/v2/affiliate/pair-code":
+                if method != "POST":
+                    self._method_not_allowed(method)
+                    return
+                self._read_json_body()
+                self._send_json(HTTPStatus.OK, api.pairing_store.generate())
+                return
             if path == "/mcp":
                 if api.on_mcp_request is None:
                     self._send_json(
@@ -412,6 +617,17 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
 
+            if path == "/api/v2/profiles/diversify-fingerprints":
+                if method != "POST":
+                    self._method_not_allowed(method)
+                    return
+                self._invoke_dict_callback(
+                    api.on_diversify_fingerprints,
+                    "on_diversify_fingerprints",
+                    args=(self._read_json_body(),),
+                )
+                return
+
             if path == "/api/v2/maintenance/clean-caches":
                 if method != "POST":
                     self._method_not_allowed(method)
@@ -478,6 +694,102 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
 
+            if path == "/api/v2/affiliate/links":
+                if method == "GET":
+                    self._handle_list_collection(
+                        api.on_list_affiliate_links,
+                        "on_list_affiliate_links",
+                        list_key="links",
+                        query=query,
+                    )
+                    return
+                if method == "POST":
+                    self._invoke_dict_callback(
+                        api.on_upsert_affiliate_link,
+                        "on_upsert_affiliate_link",
+                        args=(self._read_json_body(),),
+                        success_status=HTTPStatus.CREATED,
+                    )
+                    return
+                self._method_not_allowed(method)
+                return
+
+            if path == "/api/v2/contents":
+                if method == "GET":
+                    self._handle_list_collection(
+                        api.on_list_contents,
+                        "on_list_contents",
+                        list_key="contents",
+                        query=query,
+                    )
+                    return
+                if method == "POST":
+                    self._invoke_dict_callback(
+                        api.on_upsert_content,
+                        "on_upsert_content",
+                        args=(self._read_json_body(),),
+                        success_status=HTTPStatus.CREATED,
+                    )
+                    return
+                self._method_not_allowed(method)
+                return
+
+            if path == "/api/v2/analytics/collect":
+                if method != "POST":
+                    self._method_not_allowed(method)
+                    return
+                self._invoke_dict_callback(
+                    api.on_analytics_collect,
+                    "on_analytics_collect",
+                    args=(self._read_json_body(),),
+                )
+                return
+
+            if path == "/api/v2/analytics/insights":
+                if method != "GET":
+                    self._method_not_allowed(method)
+                    return
+                if api.on_analytics_insights is None:
+                    self._send_json(
+                        HTTPStatus.NOT_IMPLEMENTED,
+                        {"ok": False, "error": "on_analytics_insights callback is not configured"},
+                    )
+                    return
+                res = _call_optional_args(api.on_analytics_insights, query)
+                self._send_callback_dict_result(res, "on_analytics_insights")
+                return
+
+            if path == "/api/v2/cookie-robot/run":
+                if method != "POST":
+                    self._method_not_allowed(method)
+                    return
+                self._invoke_dict_callback(
+                    api.on_run_cookie_robot,
+                    "on_run_cookie_robot",
+                    args=(self._read_json_body(),),
+                )
+                return
+
+            if path == "/api/v2/schedules":
+                if method == "GET":
+                    self._handle_list_collection(
+                        api.on_list_schedules,
+                        "on_list_schedules",
+                        list_key="schedules",
+                        query=query,
+                    )
+                    return
+                if method == "POST":
+                    self._invoke_dict_callback(
+                        api.on_upsert_schedule,
+                        "on_upsert_schedule",
+                        args=(self._read_json_body(),),
+                        success_status=HTTPStatus.CREATED,
+                    )
+                    return
+                self._method_not_allowed(method)
+                return
+
             if path == "/api/v2/proxies":
                 if method == "GET":
                     self._handle_list_proxies(api)
@@ -494,6 +806,85 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
                 return
 
             parts = path.split("/")
+            # Expected: ["", "api", "v2", "campaigns", "<id>", "plan"|"run"]
+            if len(parts) == 6 and parts[1] == "api" and parts[2] == "v2" and parts[3] == "campaigns":
+                campaign_id = unquote(parts[4])
+                c_action = parts[5]
+                if not campaign_id:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Missing campaign_id"})
+                    return
+                if c_action == "plan":
+                    if method != "GET":
+                        self._method_not_allowed(method)
+                        return
+                    if api.on_plan_campaign is None:
+                        self._send_json(
+                            HTTPStatus.NOT_IMPLEMENTED,
+                            {"ok": False, "error": "on_plan_campaign callback is not configured"},
+                        )
+                        return
+                    res = _call_optional_args(api.on_plan_campaign, campaign_id, query)
+                    self._send_callback_dict_result(res, "on_plan_campaign", none_status=HTTPStatus.NOT_FOUND, none_error=f"Campaign '{campaign_id}' not found")
+                    return
+                if c_action == "run":
+                    if method != "POST":
+                        self._method_not_allowed(method)
+                        return
+                    self._invoke_dict_callback(
+                        api.on_run_campaign,
+                        "on_run_campaign",
+                        args=(campaign_id, self._read_json_body()),
+                    )
+                    return
+
+            # Expected: ["", "api", "v2", "schedules", "<id>"]
+            if len(parts) == 5 and parts[1] == "api" and parts[2] == "v2" and parts[3] == "schedules":
+                schedule_id = unquote(parts[4])
+                if not schedule_id:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Missing schedule_id"})
+                    return
+                if method != "DELETE":
+                    self._method_not_allowed(method)
+                    return
+                if api.on_delete_schedule is None:
+                    self._send_json(
+                        HTTPStatus.NOT_IMPLEMENTED,
+                        {"ok": False, "error": "on_delete_schedule callback is not configured"},
+                    )
+                    return
+                res = api.on_delete_schedule(schedule_id)
+                if isinstance(res, bool):
+                    if not res:
+                        self._send_json(
+                            HTTPStatus.NOT_FOUND,
+                            {"ok": False, "schedule_id": schedule_id, "error": f"Schedule '{schedule_id}' not found"},
+                        )
+                        return
+                    self._send_json(HTTPStatus.OK, {"ok": True, "schedule_id": schedule_id, "removed": True})
+                    return
+                self._send_callback_dict_result(res, "on_delete_schedule")
+                return
+
+            # Expected: ["", "api", "v2", "schedules", "<id>", "run"]
+            if len(parts) == 6 and parts[1] == "api" and parts[2] == "v2" and parts[3] == "schedules" and parts[5] == "run":
+                schedule_id = unquote(parts[4])
+                if not schedule_id:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Missing schedule_id"})
+                    return
+                if method != "POST":
+                    self._method_not_allowed(method)
+                    return
+                if api.on_run_schedule is None:
+                    self._send_json(
+                        HTTPStatus.NOT_IMPLEMENTED,
+                        {"ok": False, "error": "on_run_schedule callback is not configured"},
+                    )
+                    return
+                body = self._read_json_body()
+                res = _call_optional_args(api.on_run_schedule, schedule_id, body)
+                self._send_callback_dict_result(res, "on_run_schedule", none_status=HTTPStatus.NOT_FOUND, none_error=f"Schedule '{schedule_id}' not found")
+                return
+
             # Expected: ["", "api", "v2", "proxies", "<id>", "test"]
             if len(parts) == 6 and parts[1] == "api" and parts[2] == "v2" and parts[3] == "proxies" and parts[5] == "test":
                 proxy_id = unquote(parts[4])
@@ -632,6 +1023,33 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
                     self._method_not_allowed(method)
                     return
 
+                if parts[2] == "v2" and action == "publish":
+                    if method != "POST":
+                        self._method_not_allowed(method)
+                        return
+                    self._invoke_dict_callback(
+                        api.on_publish_profile,
+                        "on_publish_profile",
+                        args=(profile_id, self._read_json_body()),
+                        profile_id=profile_id,
+                    )
+                    return
+
+                if parts[2] == "v2" and action == "health":
+                    if method != "POST":
+                        self._method_not_allowed(method)
+                        return
+                    if api.on_check_health is None:
+                        self._send_json(
+                            HTTPStatus.NOT_IMPLEMENTED,
+                            {"ok": False, "profile_id": profile_id, "error": "on_check_health callback is not configured"},
+                        )
+                        return
+                    body = self._read_json_body()
+                    res = _call_optional_args(api.on_check_health, profile_id, body)
+                    self._send_callback_dict_result(res, "on_check_health", profile_id=profile_id)
+                    return
+
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Not found: {path}"})
         except Exception as exc:
             status = _exception_status(exc)
@@ -659,8 +1077,27 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.NOT_IMPLEMENTED, body)
             return
         result = callback(*args)
+        self._send_callback_dict_result(
+            result,
+            callback_name,
+            profile_id=profile_id,
+            success_status=success_status,
+            none_status=none_status,
+            none_error=none_error,
+        )
+
+    def _send_callback_dict_result(
+        self,
+        result: Any,
+        callback_name: str,
+        *,
+        profile_id: str | None = None,
+        success_status: int = HTTPStatus.OK,
+        none_status: int | None = None,
+        none_error: str | None = None,
+    ) -> None:
         if result is None and none_status is not None:
-            body = {"ok": False, "error": none_error or "Not found"}
+            body: dict[str, Any] = {"ok": False, "error": none_error or "Not found"}
             if profile_id is not None:
                 body["profile_id"] = profile_id
             self._send_json(none_status, body)
@@ -681,6 +1118,33 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
         if profile_id is not None:
             payload.setdefault("profile_id", profile_id)
         self._send_json(int(status_code or success_status), payload)
+
+    def _handle_list_collection(
+        self,
+        callback: Callable[..., Any] | None,
+        callback_name: str,
+        *,
+        list_key: str,
+        query: dict[str, str],
+    ) -> None:
+        if callback is None:
+            self._send_json(
+                HTTPStatus.NOT_IMPLEMENTED,
+                {"ok": False, "error": f"{callback_name} callback is not configured"},
+            )
+            return
+        result = _call_optional_args(callback, query)
+        if isinstance(result, dict):
+            payload = dict(result)
+            payload.setdefault("ok", True)
+            items = payload.get(list_key)
+            if isinstance(items, list):
+                payload.setdefault("count", len(items))
+            status = int(payload.pop("status_code", HTTPStatus.OK if payload.get("ok") else HTTPStatus.BAD_REQUEST))
+            self._send_json(status, payload)
+            return
+        items_list = list(result or [])
+        self._send_json(HTTPStatus.OK, {"ok": True, list_key: items_list, "count": len(items_list)})
 
     def _handle_list_proxies(self, api: LocalAPIServer) -> None:
         if api.on_list_proxies is None:
@@ -933,6 +1397,7 @@ class LocalAPIServer:
         on_workflow_sync: WorkflowCallback | None = None,
         on_health_details: HealthDetailsCallback | None = None,
         on_sync_platforms: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        on_diversify_fingerprints: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         on_clean_caches: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         on_analytics_summary: Callable[[], dict[str, Any]] | None = None,
         on_analytics_history: Callable[[dict[str, str]], dict[str, Any]] | None = None,
@@ -941,7 +1406,23 @@ class LocalAPIServer:
         on_get_warmup_schedule: Callable[[], dict[str, Any]] | None = None,
         on_update_warmup_schedule: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         on_affiliate_clip: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        on_list_affiliate_links: Callable[..., Any] | None = None,
+        on_upsert_affiliate_link: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        on_list_contents: Callable[..., Any] | None = None,
+        on_upsert_content: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        on_analytics_collect: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        on_analytics_insights: Callable[..., dict[str, Any]] | None = None,
+        on_plan_campaign: Callable[..., dict[str, Any]] | None = None,
+        on_run_campaign: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+        on_run_cookie_robot: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        on_list_schedules: Callable[..., Any] | None = None,
+        on_upsert_schedule: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        on_delete_schedule: Callable[[str], dict[str, Any] | bool] | None = None,
+        on_run_schedule: Callable[..., dict[str, Any]] | None = None,
+        on_publish_profile: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+        on_check_health: Callable[..., dict[str, Any]] | None = None,
         on_mcp_request: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
+        pairing_store: PairingCodeStore | None = None,
         auth_token: str | None = None,
     ) -> None:
         self._host = host
@@ -967,6 +1448,7 @@ class LocalAPIServer:
         self.on_workflow_sync = on_workflow_sync
         self.on_health_details = on_health_details
         self.on_sync_platforms = on_sync_platforms
+        self.on_diversify_fingerprints = on_diversify_fingerprints
         self.on_clean_caches = on_clean_caches
         self.on_analytics_summary = on_analytics_summary
         self.on_analytics_history = on_analytics_history
@@ -975,7 +1457,23 @@ class LocalAPIServer:
         self.on_get_warmup_schedule = on_get_warmup_schedule
         self.on_update_warmup_schedule = on_update_warmup_schedule
         self.on_affiliate_clip = on_affiliate_clip
+        self.on_list_affiliate_links = on_list_affiliate_links
+        self.on_upsert_affiliate_link = on_upsert_affiliate_link
+        self.on_list_contents = on_list_contents
+        self.on_upsert_content = on_upsert_content
+        self.on_analytics_collect = on_analytics_collect
+        self.on_analytics_insights = on_analytics_insights
+        self.on_plan_campaign = on_plan_campaign
+        self.on_run_campaign = on_run_campaign
+        self.on_run_cookie_robot = on_run_cookie_robot
+        self.on_list_schedules = on_list_schedules
+        self.on_upsert_schedule = on_upsert_schedule
+        self.on_delete_schedule = on_delete_schedule
+        self.on_run_schedule = on_run_schedule
+        self.on_publish_profile = on_publish_profile
+        self.on_check_health = on_check_health
         self.on_mcp_request = on_mcp_request
+        self.pairing_store = pairing_store or PairingCodeStore()
         self._auth_token = auth_token.strip() if isinstance(auth_token, str) and auth_token.strip() else None
 
         self._lock = threading.Lock()

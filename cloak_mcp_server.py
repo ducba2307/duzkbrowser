@@ -34,11 +34,13 @@ import account_discovery
 import account_vault
 import analytics_core
 import api_server
+import automation_scheduler
 import content_affiliate
 import creator_ops
 from duzk_engine import aria_snapshot as aria_snap
 from duzk_engine import session_tools
 import manager_core as core
+import mcp_config_writer
 import warmup_presets
 import workflow_core
 import uuid
@@ -73,10 +75,29 @@ TOOL_REST_PARITY: tuple[tuple[str, str, str], ...] = (
     ("set_cookies", "POST", "/api/v1/profiles/{id}/cookies"),
     ("run_workflow", "POST", "/api/v2/profiles/{id}/workflow-sync"),
     ("sync_profile_platforms", "POST", "/api/v2/profiles/sync-platforms"),
+    ("diversify_fingerprints", "POST", "/api/v2/profiles/diversify-fingerprints"),
     ("clean_profile_caches", "POST", "/api/v2/maintenance/clean-caches"),
+    ("content_library", "GET", "/api/v2/contents"),
+    ("content_library", "POST", "/api/v2/contents"),
+    ("affiliate_links", "GET", "/api/v2/affiliate/links"),
+    ("affiliate_links", "POST", "/api/v2/affiliate/links"),
+    ("prepare_social_post", "POST", "/api/v2/profiles/{id}/publish"),
+    ("check_account_health", "POST", "/api/v2/profiles/{id}/health"),
+    ("collect_channel_metrics", "POST", "/api/v2/analytics/collect"),
     ("get_channel_analytics", "GET", "/api/v2/analytics/summary"),
+    ("get_channel_analytics", "GET", "/api/v2/analytics/history"),
+    ("get_channel_insights", "GET", "/api/v2/analytics/insights"),
     ("manage_campaigns", "GET", "/api/v2/campaigns"),
+    ("manage_campaigns", "POST", "/api/v2/campaigns"),
+    ("manage_campaigns", "GET", "/api/v2/campaigns/{id}/plan"),
+    ("run_campaign", "POST", "/api/v2/campaigns/{id}/run"),
     ("warmup_schedule", "GET", "/api/v2/warmup-schedule"),
+    ("warmup_schedule", "POST", "/api/v2/warmup-schedule"),
+    ("run_cookie_robot", "POST", "/api/v2/cookie-robot/run"),
+    ("manage_schedules", "GET", "/api/v2/schedules"),
+    ("manage_schedules", "POST", "/api/v2/schedules"),
+    ("manage_schedules", "DELETE", "/api/v2/schedules/{id}"),
+    ("manage_schedules", "POST", "/api/v2/schedules/{id}/run"),
 )
 
 
@@ -244,7 +265,7 @@ class StandaloneBrowserManager:
                     auto_geo = bool(profile.get("auto_geo", True))
                     h_mode = str(profile.get("humanize_mode") or "default").strip().lower()
                     use_humanize = h_mode in ("default", "careful")
-                    mobile_kwargs = fingerprint_pool.get_mobile_context_kwargs(profile)
+                    runtime_kwargs = fingerprint_pool.get_runtime_context_kwargs(profile)
                     ctx = duzk_engine.launch_persistent_context(
                         folder,
                         headless=bool(headless),
@@ -259,7 +280,7 @@ class StandaloneBrowserManager:
                         human_preset=h_mode if use_humanize else "default",
                         extension_paths=extension_paths or None,
                         args=extra_args,
-                        **mobile_kwargs,
+                        **runtime_kwargs,
                     )
                     state["ws"] = self._normalize_ws(self._probe_ws_endpoint(port, timeout=15.0), port)
                     ready.set()
@@ -438,6 +459,9 @@ class CdpPageController:
 
     def __init__(self) -> None:
         self._refs: dict[tuple[str, int], dict[str, dict[str, Any]]] = {}
+        self._snapshots: dict[tuple[str, int], str] = {}
+        self._rec_lock = threading.RLock()
+        self._recorders: dict[tuple[str, int], dict[str, Any]] = {}
 
     _SNAPSHOT_JS = """(opts) => {
         const maxText = opts.maxText || 4000;
@@ -619,7 +643,13 @@ class CdpPageController:
         max_links: int = 30,
         max_interactive: int = 45,
         include_aria: bool = True,
+        mode: str = "full",
+        highlight_refs: bool = False,
     ) -> dict[str, Any]:
+        snap_mode = str(mode or "full").strip().lower()
+        if snap_mode not in ("full", "compact", "diff"):
+            raise ValueError(f"Unsupported snapshot mode {mode!r}. Expected: full, compact, diff")
+
         endpoint = self._endpoint_for(debug_port, ws_endpoint)
         with self._cdp_browser(debug_port, ws_endpoint) as browser:
             page, pages = self._pick_page(browser, tab_index=tab_index)
@@ -627,8 +657,8 @@ class CdpPageController:
                 self._SNAPSHOT_JS,
                 {
                     "maxText": int(max_text_chars),
-                    "includeLinks": bool(include_links),
-                    "includeInteractive": bool(include_interactive),
+                    "includeLinks": bool(include_links) if snap_mode == "full" else False,
+                    "includeInteractive": bool(include_interactive) if snap_mode == "full" else False,
                     "maxLinks": int(max_links),
                     "maxInteractive": int(max_interactive),
                 },
@@ -636,7 +666,7 @@ class CdpPageController:
             tidx = pages.index(page) if page in pages else 0
             aria_text = ""
             refs: dict[str, dict[str, Any]] = {}
-            if include_aria:
+            if include_aria or snap_mode in ("compact", "diff"):
                 raw_aria = ""
                 with suppress(Exception):
                     root_loc = page.locator(":root")
@@ -645,14 +675,276 @@ class CdpPageController:
                 if raw_aria:
                     aria_text, refs = aria_snap.annotate_aria_snapshot(raw_aria)
                     self._refs[(endpoint, tidx)] = refs
+
+            prev_aria = self._snapshots.get((endpoint, tidx), "")
+            if aria_text:
+                self._snapshots[(endpoint, tidx)] = aria_text
+
             data["ok"] = True
+            data["mode"] = snap_mode
             data["tab_index"] = tidx
             data["tabs_count"] = len(pages)
-            if aria_text:
-                data["aria_snapshot"] = aria_text
-                data["refs"] = refs
-                data["aria_refs_count"] = len(refs)
+
+            if snap_mode == "compact":
+                compact_text = aria_snap.compact_aria_snapshot(aria_text) if aria_text else ""
+                if aria_text:
+                    data.pop("visible_text", None)
+                    data.pop("links", None)
+                    data.pop("interactive", None)
+                data["aria_snapshot"] = compact_text
+                if refs:
+                    data["refs"] = refs
+                    data["aria_refs_count"] = len(refs)
+            elif snap_mode == "diff":
+                diff_info = aria_snap.diff_aria_snapshots(prev_aria, aria_text)
+                if aria_text or prev_aria:
+                    data.pop("visible_text", None)
+                    data.pop("links", None)
+                    data.pop("interactive", None)
+                data["unchanged"] = diff_info["unchanged"]
+                data["diff"] = diff_info["diff"]
+                data["added"] = diff_info["added"]
+                data["removed"] = diff_info["removed"]
+                data["saved_chars"] = diff_info["saved_chars"]
+                data["aria_snapshot"] = diff_info["diff"]
+                if refs:
+                    data["refs"] = refs
+                    data["aria_refs_count"] = len(refs)
+            else:
+                if aria_text:
+                    data["aria_snapshot"] = aria_text
+                    data["refs"] = refs
+                    data["aria_refs_count"] = len(refs)
+
+            if highlight_refs and refs:
+                data["highlight_result"] = aria_snap.highlight_aria_refs(page, refs)
             return data
+
+    def highlight_refs(
+        self,
+        *,
+        debug_port: int | None,
+        ws_endpoint: str | None,
+        clear: bool = False,
+        tab_index: int | None = None,
+        refresh_snapshot: bool = True,
+    ) -> dict[str, Any]:
+        endpoint = self._endpoint_for(debug_port, ws_endpoint)
+        with self._cdp_browser(debug_port, ws_endpoint) as browser:
+            page, pages = self._pick_page(browser, tab_index=tab_index)
+            tidx = pages.index(page) if page in pages else 0
+            if clear:
+                cleared = aria_snap.clear_aria_highlights(page)
+                return {
+                    "ok": True,
+                    "cleared": bool(cleared),
+                    "url": page.url,
+                    "tab_index": tidx,
+                }
+            if refresh_snapshot or (endpoint, tidx) not in self._refs:
+                refs = self._capture_aria_refs(page, endpoint, tidx)
+            else:
+                refs = dict(self._refs.get((endpoint, tidx)) or {})
+            res = aria_snap.highlight_aria_refs(page, refs)
+            return {
+                "cleared": False,
+                "url": page.url,
+                "tab_index": tidx,
+                **res,
+            }
+
+    def _find_recorder_entry(
+        self,
+        key_prefix: str,
+        tab_index: int | None,
+    ) -> tuple[tuple[str, int] | None, dict[str, Any] | None]:
+        with self._rec_lock:
+            if tab_index is not None:
+                key = (key_prefix, int(tab_index))
+                entry = self._recorders.get(key)
+                return (key, entry) if entry is not None else (None, None)
+            active = [
+                (k, v)
+                for k, v in self._recorders.items()
+                if k[0] == key_prefix and v.get("recording")
+            ]
+            if active:
+                return active[-1]
+            matches = [(k, v) for k, v in self._recorders.items() if k[0] == key_prefix]
+            if matches:
+                return matches[-1]
+            return None, None
+
+    def record_actions(
+        self,
+        *,
+        debug_port: int | None = None,
+        ws_endpoint: str | None = None,
+        action: str = "status",
+        tab_index: int | None = None,
+        profile_id: str = "",
+        name: str = "",
+        recording_root: Path | None = None,
+    ) -> dict[str, Any]:
+        act = str(action or "status").strip().lower()
+        if act not in ("start", "status", "stop", "to_workflow"):
+            raise ValueError(
+                f"Unsupported recording action {action!r}. Expected: start, status, stop, to_workflow"
+            )
+
+        key_prefix = str(profile_id or "").strip() or (
+            self._endpoint_for(debug_port, ws_endpoint) if (debug_port or ws_endpoint) else "default"
+        )
+
+        if act == "start":
+            existing_key, existing_entry = self._find_recorder_entry(key_prefix, tab_index)
+            if (
+                existing_entry is not None
+                and existing_entry.get("recording")
+                and existing_entry.get("thread") is not None
+                and existing_entry["thread"].is_alive()
+            ):
+                rec_obj: session_tools.LiveCdpActionRecorder = existing_entry["recorder"]
+                events = rec_obj.get_events()
+                steps = rec_obj.to_workflow_steps()
+                return {
+                    "ok": True,
+                    "action": "start",
+                    "recording": True,
+                    "already_recording": True,
+                    "tab_index": existing_entry["tab_index"],
+                    "recording_dir": str(rec_obj.recording_dir),
+                    "events_count": len(events),
+                    "steps_count": len(steps),
+                }
+
+            self._endpoint_for(debug_port, ws_endpoint)
+            base_dir = Path(recording_root) if recording_root else (core.DATA_ROOT / "recordings")
+            rec_dir = base_dir / f"rec_{uuid.uuid4().hex[:10]}"
+            recorder = session_tools.LiveCdpActionRecorder(
+                rec_dir,
+                name=name or key_prefix,
+                title=name or key_prefix,
+            )
+            ready_evt = threading.Event()
+            stop_evt = threading.Event()
+            state: dict[str, Any] = {"tab_index": int(tab_index or 0), "url": "", "error": None, "exported": None}
+
+            def _rec_worker() -> None:
+                try:
+                    with self._cdp_browser(debug_port, ws_endpoint) as browser:
+                        page, pages = self._pick_page(browser, tab_index=tab_index)
+                        tidx = pages.index(page) if page in pages else 0
+                        state["tab_index"] = tidx
+                        state["url"] = str(getattr(page, "url", "") or "")
+                        recorder.attach(page)
+                        ready_evt.set()
+                        while not stop_evt.is_set():
+                            t0 = time.monotonic()
+                            with suppress(Exception):
+                                if hasattr(page, "wait_for_timeout"):
+                                    page.wait_for_timeout(120)
+                            if (time.monotonic() - t0) < 0.05:
+                                stop_evt.wait(0.12)
+                        state["exported"] = recorder.stop_and_export()
+                except Exception as exc:
+                    state["error"] = str(exc) or exc.__class__.__name__
+                    with suppress(Exception):
+                        recorder.detach()
+                    ready_evt.set()
+
+            thread = threading.Thread(
+                target=_rec_worker,
+                name=f"cdp-rec-{key_prefix[:8]}",
+                daemon=True,
+            )
+            thread.start()
+            if not ready_evt.wait(timeout=15.0):
+                stop_evt.set()
+                raise RuntimeError("Timed out starting LiveCdpActionRecorder over CDP.")
+            if state.get("error"):
+                raise RuntimeError(str(state["error"]))
+
+            tidx_bound = int(state["tab_index"])
+            with self._rec_lock:
+                self._recorders[(key_prefix, tidx_bound)] = {
+                    "recorder": recorder,
+                    "thread": thread,
+                    "stop_event": stop_evt,
+                    "state": state,
+                    "recording": True,
+                    "tab_index": tidx_bound,
+                }
+            return {
+                "ok": True,
+                "action": "start",
+                "recording": True,
+                "tab_index": tidx_bound,
+                "url": state["url"],
+                "recording_dir": str(recorder.recording_dir),
+                "events_count": 0,
+                "steps_count": 0,
+            }
+
+        rec_key, entry = self._find_recorder_entry(key_prefix, tab_index)
+        if act == "status":
+            if entry is None:
+                return {
+                    "ok": True,
+                    "action": "status",
+                    "recording": False,
+                    "events_count": 0,
+                    "steps_count": 0,
+                    "events": [],
+                    "steps": [],
+                }
+            rec_obj = entry["recorder"]
+            events = rec_obj.get_events()
+            steps = rec_obj.to_workflow_steps()
+            is_rec = bool(entry.get("recording") and entry.get("thread") is not None and entry["thread"].is_alive())
+            return {
+                "ok": True,
+                "action": "status",
+                "recording": is_rec,
+                "tab_index": entry["tab_index"],
+                "events_count": len(events),
+                "steps_count": len(steps),
+                "events": events,
+                "steps": steps,
+            }
+
+        if entry is None:
+            raise KeyError("Chưa có phiên ghi thao tác nào cho hồ sơ/tab này; hãy gọi action='start' trước.")
+
+        if act == "stop":
+            entry["stop_event"].set()
+            th = entry.get("thread")
+            if th is not None and th.is_alive():
+                th.join(timeout=10.0)
+            entry["recording"] = False
+            exported = entry["state"].get("exported")
+            if not isinstance(exported, dict):
+                exported = entry["recorder"].stop_and_export()
+            return {
+                "ok": True,
+                "action": "stop",
+                "recording": False,
+                "tab_index": entry["tab_index"],
+                **exported,
+            }
+
+        # to_workflow
+        raw_steps = entry["recorder"].to_workflow_steps()
+        steps = workflow_core.validate_workflow_steps(raw_steps) if raw_steps else []
+        is_rec = bool(entry.get("recording") and entry.get("thread") is not None and entry["thread"].is_alive())
+        return {
+            "ok": True,
+            "action": "to_workflow",
+            "recording": is_rec,
+            "tab_index": entry["tab_index"],
+            "steps_count": len(steps),
+            "steps": steps,
+        }
 
     def _capture_aria_refs(self, page: Any, endpoint: str, tab_idx: int) -> dict[str, dict[str, Any]]:
         raw_aria = ""
@@ -1418,6 +1710,8 @@ class HybridBackend:
         include_links: bool = True,
         include_interactive: bool = True,
         auto_start: bool = False,
+        mode: str = "full",
+        highlight_refs: bool = False,
     ) -> dict[str, Any]:
         pid, port, ws = self._running_cdp_endpoint(profile_ref, auto_start=auto_start)
         return {
@@ -1429,8 +1723,68 @@ class HybridBackend:
                 max_text_chars=max_text_chars,
                 include_links=include_links,
                 include_interactive=include_interactive,
+                mode=mode,
+                highlight_refs=highlight_refs,
             ),
         }
+
+    def browser_highlight_refs(
+        self,
+        profile_ref: str,
+        *,
+        clear: bool = False,
+        tab_index: int | None = None,
+        refresh_snapshot: bool = True,
+    ) -> dict[str, Any]:
+        pid, port, ws = self._running_cdp_endpoint(profile_ref, auto_start=False)
+        return {
+            "profile_id": pid,
+            **self.cdp.highlight_refs(
+                debug_port=port,
+                ws_endpoint=ws,
+                clear=clear,
+                tab_index=tab_index,
+                refresh_snapshot=refresh_snapshot,
+            ),
+        }
+
+    def browser_record_actions(
+        self,
+        profile_ref: str,
+        *,
+        action: str = "status",
+        tab_index: int | None = None,
+        name: str = "",
+        save_workflow: bool = False,
+        auto_start: bool = False,
+    ) -> dict[str, Any]:
+        act = str(action or "status").strip().lower()
+        if act == "start":
+            pid, port, ws = self._running_cdp_endpoint(profile_ref, auto_start=auto_start)
+        else:
+            pid = self.resolve_profile_id(profile_ref)
+            port, ws = None, None
+            with suppress(Exception):
+                _, port, ws = self._running_cdp_endpoint(pid, auto_start=False)
+        res = self.cdp.record_actions(
+            debug_port=port,
+            ws_endpoint=ws,
+            action=act,
+            tab_index=tab_index,
+            profile_id=pid,
+            name=name,
+            recording_root=self.data_root / "recordings",
+        )
+        out = {"profile_id": pid, **res}
+        if act == "to_workflow" and save_workflow:
+            steps = list(out.get("steps") or [])
+            if not steps:
+                raise ValueError("Không có bước workflow nào đã ghi để lưu.")
+            wf_store = workflow_core.WorkflowStore(self.data_root / "workflows.json")
+            wf_name = str(name or f"Recorded {pid[:8]} {datetime.now().strftime('%H:%M:%S')}").strip()
+            saved_wf = wf_store.create(wf_name, steps, description="Recorded via LiveCdpActionRecorder")
+            out["workflow"] = saved_wf
+        return out
 
     def browser_interact(
         self,
@@ -1662,6 +2016,7 @@ class HybridBackend:
             "ok": True,
             "builtin": workflow_core.builtin_presets(),
             "social_warmup": warmup_presets.social_warmup_presets(),
+            "cookie_robot": warmup_presets.cookie_robot_presets(),
             "custom": wf_store.workflows,
         }
 
@@ -1979,6 +2334,42 @@ class HybridBackend:
             return store.export_report(target, platform=platform)
         raise ValueError("action không hợp lệ. Hỗ trợ: summary, history, export")
 
+    def diversify_fingerprints(
+        self,
+        *,
+        profile_ref: str = "",
+        profile_ids: list[str] | None = None,
+        force_duplicates: bool = True,
+        force_all: bool = False,
+        include_params: bool = True,
+    ) -> dict[str, Any]:
+        targets: list[str] = []
+        if profile_ref:
+            targets.append(self.resolve_profile_id(profile_ref))
+        for raw_ref in profile_ids or []:
+            s = str(raw_ref or "").strip()
+            if s:
+                targets.append(self.resolve_profile_id(s))
+        unique_targets = list(dict.fromkeys(targets))
+        body: dict[str, Any] = {
+            "force_duplicates": bool(force_duplicates),
+            "force_all": bool(force_all),
+            "include_params": bool(include_params),
+        }
+        if unique_targets:
+            body["profile_ids"] = unique_targets
+        if self.gui_api_available():
+            with suppress(Exception):
+                return self._api_request("POST", "/api/v2/profiles/diversify-fingerprints", body=body, timeout=30.0)
+        store = self._profile_store_factory()
+        return core.diversify_profiles(
+            store,
+            profile_ids=unique_targets or None,
+            force_duplicates=bool(force_duplicates),
+            force_all=bool(force_all),
+            include_params=bool(include_params),
+        )
+
     def clean_profile_caches(self, *, profile_ref: str = "", dry_run: bool = False) -> dict[str, Any]:
         pid = self.resolve_profile_id(profile_ref) if profile_ref else ""
         if self.gui_api_available():
@@ -2124,6 +2515,322 @@ class HybridBackend:
             proxy_url=eff_proxy,
             max_filesize_mb=max_filesize_mb,
         )
+
+    def _try_gui_api(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: dict[str, Any] | None = None,
+        timeout: float = 30.0,
+    ) -> dict[str, Any] | None:
+        """Attempt GUI REST call when GUI is live, returning None on HTTP 501 fallback."""
+        if not self.gui_api_available():
+            return None
+        try:
+            return self._api_request(method, path, body=body, timeout=timeout)
+        except RuntimeError as exc:
+            if str(exc).startswith("HTTP 501"):
+                return None
+            raise
+
+    def run_cookie_robot(
+        self,
+        *,
+        action: str = "run",
+        profile_ref: str = "",
+        profile_ids: list[str] | None = None,
+        preset_id: str = "",
+        custom_urls: list[str] | str | None = None,
+        max_concurrent: int = 2,
+        headless: bool = True,
+    ) -> dict[str, Any]:
+        act = str(action or "run").strip().lower()
+        if act == "list_presets":
+            return {"ok": True, "presets": warmup_presets.cookie_robot_presets()}
+        if act != "run":
+            raise ValueError("action không hợp lệ. Hỗ trợ: run, list_presets")
+
+        store = self._profile_store_factory()
+        pstore = self._proxy_store_factory()
+        all_profiles = list(store.profiles)
+        if profile_ref:
+            pid = self.resolve_profile_id(profile_ref)
+            target_profiles = [p for p in all_profiles if p.get("id") == pid]
+        elif profile_ids:
+            wanted: list[str] = []
+            for ref in profile_ids:
+                clean_ref = str(ref or "").strip()
+                if not clean_ref:
+                    continue
+                if any(p.get("id") == clean_ref for p in all_profiles):
+                    wanted.append(clean_ref)
+                else:
+                    wanted.append(self.resolve_profile_id(clean_ref))
+            wanted_set = set(wanted)
+            target_profiles = [p for p in all_profiles if p.get("id") in wanted_set]
+        else:
+            target_profiles = all_profiles
+
+        gui_res = self._try_gui_api(
+            "POST",
+            "/api/v2/cookie-robot/run",
+            body={
+                "profile_ids": [str(p.get("id") or "") for p in target_profiles if p.get("id")],
+                "preset_id": preset_id,
+                "custom_urls": custom_urls,
+                "max_concurrent": int(max_concurrent),
+                "headless": bool(headless),
+            },
+            timeout=120.0,
+        )
+        if gui_res is not None:
+            return gui_res
+
+        res = warmup_presets.run_cookie_robot_batch(
+            target_profiles,
+            proxy_store=pstore,
+            preset_id=preset_id,
+            custom_urls=custom_urls,
+            max_concurrent=max_concurrent,
+            headless=headless,
+        )
+        return {
+            "ok": int(res.get("failed") or 0) == 0,
+            "mode": "standalone",
+            "succeeded": int(res.get("ok") or 0),
+            "failed": int(res.get("failed") or 0),
+            "skipped": int(res.get("skipped") or 0),
+            "total": int(res.get("total") or 0),
+            "stopped": bool(res.get("stopped", False)),
+            "preset_id": res.get("preset_id", ""),
+            "preset_name": res.get("preset_name", ""),
+            "results": list(res.get("results") or []),
+        }
+
+    def _execute_schedule_and_record(
+        self,
+        sched: dict[str, Any],
+        sched_store: automation_scheduler.AutomationScheduleStore,
+        *,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        store = self._profile_store_factory()
+        pstore = self._proxy_store_factory()
+        ledger = creator_ops.CampaignLedger(self.data_root / "campaign_history.jsonl")
+        cstore = creator_ops.CampaignStore(self.data_root / "campaigns.json")
+        wf_store = workflow_core.WorkflowStore(self.data_root / "workflows.json")
+        params = dict(sched.get("params") or {})
+        auto_start = bool(params.get("auto_start", True))
+
+        def _campaign_runner(task: dict[str, Any]) -> dict[str, Any]:
+            _, port, ws = self._running_cdp_endpoint(task["profile_id"], auto_start=auto_start)
+            return creator_ops.execute_seeding_task_cdp(
+                task=task,
+                debug_port=port,
+                ws_endpoint=ws,
+                auto_submit=bool(params.get("auto_submit", False)),
+            )
+
+        def _analytics_runner(profile: dict[str, Any], platform: str = "") -> dict[str, Any]:
+            pid = str(profile.get("id") or "")
+            return self.collect_channel_metrics(
+                pid,
+                platform=platform or str(profile.get("platform") or "TikTok Studio"),
+                auto_start=auto_start,
+            )
+
+        has_explicit_cdp = bool(params.get("debug_ports") or params.get("ws_endpoints"))
+        res = creator_ops.run_scheduled_target(
+            sched,
+            store=store,
+            proxy_store=pstore,
+            ledger=ledger,
+            runner_fn=None if has_explicit_cdp else _campaign_runner,
+            analytics_fn=None if has_explicit_cdp else _analytics_runner,
+            campaign_store=cstore,
+            workflow_store=wf_store,
+        )
+        updated = sched_store.mark_ran(
+            str(sched["id"]),
+            summary=str(res.get("summary") or ""),
+            status="ok" if res.get("ok") else "failed",
+            now=now,
+        )
+        return {"schedule_id": sched["id"], "schedule": updated, **res}
+
+    def manage_schedules(
+        self,
+        *,
+        action: str = "list",
+        schedule: dict[str, Any] | None = None,
+        schedule_id: str = "",
+        enabled_only: bool = False,
+        target_type: str = "",
+        now_iso: str = "",
+    ) -> dict[str, Any]:
+        act = str(action or "list").strip().lower()
+        sched_store = automation_scheduler.AutomationScheduleStore(self.data_root / "automation_schedules.json")
+
+        if act == "list":
+            q_parts: list[str] = []
+            if enabled_only:
+                q_parts.append("enabled_only=1")
+            if target_type:
+                q_parts.append(f"target_type={urllib.parse.quote(target_type)}")
+            suffix = f"?{'&'.join(q_parts)}" if q_parts else ""
+            gui_res = self._try_gui_api("GET", f"/api/v2/schedules{suffix}", timeout=8.0)
+            if gui_res is not None:
+                return gui_res
+            items = sched_store.list_schedules(enabled_only=enabled_only, target_type=target_type)
+            return {"ok": True, "count": len(items), "schedules": items}
+
+        if act == "upsert":
+            if not isinstance(schedule, dict) or not schedule:
+                raise ValueError("Cần dict 'schedule' để tạo/cập nhật lịch tự động.")
+            gui_res = self._try_gui_api("POST", "/api/v2/schedules", body=schedule, timeout=8.0)
+            if gui_res is not None:
+                return gui_res
+            saved = sched_store.upsert(schedule)
+            return {"ok": True, "schedule": saved}
+
+        if act == "delete":
+            sid = str(schedule_id or "").strip()
+            if not sid:
+                raise ValueError("Cần 'schedule_id' để xóa lịch tự động.")
+            gui_res = self._try_gui_api("DELETE", f"/api/v2/schedules/{urllib.parse.quote(sid)}", timeout=8.0)
+            if gui_res is not None:
+                return gui_res
+            return {"ok": True, "schedule_id": sid, "removed": sched_store.remove(sid)}
+
+        if act == "run_one":
+            sid = str(schedule_id or "").strip()
+            if not sid:
+                raise ValueError("Cần 'schedule_id' để chạy lịch tự động.")
+            gui_res = self._try_gui_api("POST", f"/api/v2/schedules/{urllib.parse.quote(sid)}/run", body={}, timeout=120.0)
+            if gui_res is not None:
+                return gui_res
+            sched = sched_store.get(sid)
+            if sched is None:
+                raise KeyError(f"Không tìm thấy lịch tự động '{sid}'.")
+            return self._execute_schedule_and_record(sched, sched_store)
+
+        if act == "run_due":
+            now_dt: datetime | None = None
+            if str(now_iso or "").strip():
+                now_dt = datetime.fromisoformat(str(now_iso).strip())
+            due = sched_store.evaluate_due(now=now_dt)
+            results = [self._execute_schedule_and_record(item, sched_store, now=now_dt) for item in due]
+            return {
+                "ok": all(bool(r.get("ok")) for r in results),
+                "due_count": len(due),
+                "ran_count": len(results),
+                "results": results,
+            }
+
+        raise ValueError("action không hợp lệ. Hỗ trợ: list, upsert, delete, run_due, run_one")
+
+    def get_channel_insights(
+        self,
+        *,
+        collect_batch: bool = False,
+        profile_ref: str = "",
+        profile_ids: list[str] | None = None,
+        platform: str = "",
+        auto_start: bool = True,
+        max_concurrent: int = 2,
+        stale_hours: float = 48.0,
+        follower_drop_pct: float = 5.0,
+        view_spike_ratio: float = 1.5,
+        view_spike_min_delta: int = 1000,
+    ) -> dict[str, Any]:
+        metrics_store = analytics_core.ChannelMetricsStore(self.data_root / "channel_metrics.json")
+        _, all_profiles = self._list_all_profiles_raw()
+
+        if profile_ref:
+            pid = self.resolve_profile_id(profile_ref)
+            target_profiles = [p for p in all_profiles if str(p.get("id") or "") == pid]
+        elif profile_ids:
+            wanted = {str(x).strip() for x in profile_ids if str(x).strip()}
+            target_profiles = [p for p in all_profiles if str(p.get("id") or "") in wanted]
+        else:
+            target_profiles = list(all_profiles)
+
+        batch_res: dict[str, Any] | None = None
+        if collect_batch:
+            gui_collect = self._try_gui_api(
+                "POST",
+                "/api/v2/analytics/collect",
+                body={
+                    "profile_ids": [str(p.get("id") or "") for p in target_profiles if p.get("id")],
+                    "platform": platform,
+                    "auto_start": bool(auto_start),
+                    "max_concurrent": int(max_concurrent),
+                },
+                timeout=120.0,
+            )
+            if gui_collect is not None:
+                batch_res = gui_collect
+            else:
+                targets = [
+                    {
+                        "profile": p,
+                        "platform": platform or str(p.get("platform") or ""),
+                    }
+                    for p in target_profiles
+                ]
+                batch_res = analytics_core.collect_batch_channel_metrics(
+                    targets,
+                    store=metrics_store,
+                    endpoint_resolver=lambda prof: self._running_cdp_endpoint(
+                        str(prof.get("id") or ""),
+                        auto_start=auto_start,
+                    )[1:],
+                    default_platform=platform,
+                    max_concurrent=max_concurrent,
+                )
+
+        if not collect_batch:
+            gui_insights = self._try_gui_api("GET", "/api/v2/analytics/insights", timeout=10.0)
+            if gui_insights is not None:
+                return gui_insights
+
+        insights = analytics_core.compute_channel_insights(
+            metrics_store,
+            profiles=target_profiles,
+            stale_hours=float(stale_hours),
+            follower_drop_pct=float(follower_drop_pct),
+            view_spike_ratio=float(view_spike_ratio),
+            view_spike_min_delta=int(view_spike_min_delta),
+        )
+        if batch_res is not None:
+            insights["batch_collection"] = batch_res
+        return insights
+
+    def install_mcp_config(
+        self,
+        *,
+        client: str,
+        transport: str = "stdio",
+        target_path: str = "",
+        workspace_dir: str = "",
+        server_name: str = "",
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "transport": str(transport or "stdio").strip().lower(),
+            "target_path": target_path or None,
+            "workspace_dir": workspace_dir or None,
+            "server_name": server_name or None,
+            "dry_run": bool(dry_run),
+            "api_config_loader": self._load_api_config,
+        }
+        if getattr(sys, "frozen", False):
+            kwargs["exe_path"] = sys.executable
+        else:
+            kwargs["python_exe"] = sys.executable
+            kwargs["app_dir"] = str(core.APP_ROOT)
+        return mcp_config_writer.write_mcp_client_config(client, **kwargs)
 
 
 # ---- MCP Tool & Resource Schema Definitions ----
@@ -2330,7 +3037,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
         },
         {
             "name": "browser_snapshot",
-            "description": "Extract a token-efficient ARIA [eN] snapshot + visible interactive selectors/refs of the active page (supports browser_click_ref, browser_type_ref, and browser_extract_schema).",
+            "description": "Extract a token-efficient ARIA [eN] snapshot + visible interactive selectors/refs of the active page (supports mode='full'|'compact'|'diff', highlight_refs, browser_click_ref, browser_type_ref, and browser_extract_schema).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2340,6 +3047,17 @@ def _tool_definitions() -> list[dict[str, Any]]:
                     "include_links": {"type": "boolean", "default": True},
                     "include_interactive": {"type": "boolean", "default": True},
                     "auto_start": {"type": "boolean", "default": False},
+                    "mode": {
+                        "type": "string",
+                        "enum": ["full", "compact", "diff"],
+                        "default": "full",
+                        "description": "Snapshot verbosity: 'full' (default), 'compact' (landmarks/headings/[eN] refs only), or 'diff' (line diff against previous snapshot on this tab).",
+                    },
+                    "highlight_refs": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Render non-destructive visual [eN] badges on interactive elements during snapshot.",
+                    },
                 },
                 "required": ["profile"],
             },
@@ -2758,6 +3476,128 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "required": ["url"],
             },
         },
+        {
+            "name": "browser_highlight_refs",
+            "description": "Render or clear non-destructive visual [eN] bounding-box badges over ARIA interactive elements on the active tab.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": {"type": "string"},
+                    "clear": {"type": "boolean", "default": False},
+                    "tab_index": {"type": "integer"},
+                    "refresh_snapshot": {"type": "boolean", "default": True},
+                },
+                "required": ["profile"],
+            },
+        },
+        {
+            "name": "browser_record_actions",
+            "description": "Record live Playwright/CDP user interactions per profile/tab with secret scrubbing and export validated workflow_core steps (action: start, status, stop, to_workflow).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": {"type": "string"},
+                    "action": {
+                        "type": "string",
+                        "enum": ["start", "status", "stop", "to_workflow"],
+                        "default": "status",
+                    },
+                    "tab_index": {"type": "integer"},
+                    "name": {"type": "string"},
+                    "save_workflow": {"type": "boolean", "default": False},
+                    "auto_start": {"type": "boolean", "default": False},
+                },
+                "required": ["profile", "action"],
+            },
+        },
+        {
+            "name": "run_cookie_robot",
+            "description": "Run Cookie Robot trust-building browsing batches (VN, Global, Shopee-Creator, or custom URLs) across profiles before account login, or list Cookie Robot presets.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["run", "list_presets"], "default": "run"},
+                    "profile": {"type": "string", "description": "Optional single profile ID/name/account."},
+                    "profile_ids": {"type": "array", "items": {"type": "string"}},
+                    "preset_id": {"type": "string", "description": "e.g. preset-cookie-robot-vn, preset-cookie-robot-global, preset-cookie-robot-shopee-creator."},
+                    "custom_urls": {"type": "array", "items": {"type": "string"}},
+                    "max_concurrent": {"type": "integer", "default": 2},
+                    "headless": {"type": "boolean", "default": True},
+                    "async_task": {"type": "boolean", "default": False},
+                },
+            },
+        },
+        {
+            "name": "manage_schedules",
+            "description": "Create, list, delete, or trigger generic automation schedules (daily, interval_minutes, weekdays, cron) targeting workflows, campaigns, cookie_robot, or analytics_collect.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "upsert", "delete", "run_due", "run_one"],
+                        "default": "list",
+                    },
+                    "schedule": {"type": "object"},
+                    "schedule_id": {"type": "string"},
+                    "enabled_only": {"type": "boolean", "default": False},
+                    "target_type": {"type": "string"},
+                    "now_iso": {"type": "string"},
+                },
+            },
+        },
+        {
+            "name": "get_channel_insights",
+            "description": "Compute portfolio channel totals, engagement rates, top movers, and actionable alerts (follower drops, view spikes, Checkpoint/Die, stale metrics), optionally collecting fresh batch KPIs first.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "collect_batch": {"type": "boolean", "default": False},
+                    "profile": {"type": "string"},
+                    "profile_ids": {"type": "array", "items": {"type": "string"}},
+                    "platform": {"type": "string"},
+                    "auto_start": {"type": "boolean", "default": True},
+                    "max_concurrent": {"type": "integer", "default": 2},
+                    "stale_hours": {"type": "number", "default": 48.0},
+                    "follower_drop_pct": {"type": "number", "default": 5.0},
+                    "view_spike_ratio": {"type": "number", "default": 1.5},
+                    "view_spike_min_delta": {"type": "integer", "default": 1000},
+                },
+            },
+        },
+        {
+            "name": "install_mcp_config",
+            "description": "Install or merge DuzkBrowser MCP server config (stdio or HTTP) into Antigravity, Cursor, Claude Desktop, or project .mcp.json with .bak backup and dry_run support.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "client": {
+                        "type": "string",
+                        "enum": ["antigravity", "cursor", "claude_desktop", "claude_code"],
+                    },
+                    "transport": {"type": "string", "enum": ["stdio", "http"], "default": "stdio"},
+                    "target_path": {"type": "string"},
+                    "workspace_dir": {"type": "string"},
+                    "server_name": {"type": "string"},
+                    "dry_run": {"type": "boolean", "default": False},
+                },
+                "required": ["client"],
+            },
+        },
+        {
+            "name": "diversify_fingerprints",
+            "description": "Assign unique real-device hardware, GPU, screen, DPR, taskbar, storage quota, color scheme, and WebRTC parameters across profiles without changing seeds or cookies.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": {"type": "string", "description": "Optional single profile ID, name, or account handle."},
+                    "profile_ids": {"type": "array", "items": {"type": "string"}},
+                    "force_duplicates": {"type": "boolean", "default": True, "description": "Also reassign profiles whose hardware collides with another profile."},
+                    "force_all": {"type": "boolean", "default": False, "description": "Re-randomize hardware and parameters for all targeted profiles."},
+                    "include_params": {"type": "boolean", "default": True, "description": "Populate DPR, taskbar height, storage quota, color scheme, WebRTC policy, and humanize mode."},
+                },
+            },
+        },
     ]
 
 
@@ -2865,6 +3705,80 @@ _TOOL_OUTPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "type": "object",
         "properties": {"ok": {"type": "boolean"}, "path": {"type": "string"}, "sha256": {"type": "string"}},
         "required": ["ok"],
+    },
+    "browser_highlight_refs": {
+        "type": "object",
+        "properties": {
+            "ok": {"type": "boolean"},
+            "profile_id": {"type": "string"},
+            "url": {"type": "string"},
+            "highlighted": {"type": "integer"},
+            "skipped": {"type": "integer"},
+            "cleared": {"type": "boolean"},
+            "refs": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["ok"],
+    },
+    "browser_record_actions": {
+        "type": "object",
+        "properties": {
+            "ok": {"type": "boolean"},
+            "profile_id": {"type": "string"},
+            "action": {"type": "string"},
+            "recording": {"type": "boolean"},
+            "events_count": {"type": "integer"},
+            "steps_count": {"type": "integer"},
+            "steps": {"type": "array", "items": {"type": "object"}},
+        },
+        "required": ["ok"],
+    },
+    "run_cookie_robot": {
+        "type": "object",
+        "properties": {
+            "ok": {"type": "boolean"},
+            "succeeded": {"type": "integer"},
+            "failed": {"type": "integer"},
+            "skipped": {"type": "integer"},
+            "total": {"type": "integer"},
+            "preset_id": {"type": "string"},
+            "results": {"type": "array", "items": {"type": "object"}},
+        },
+        "required": ["ok"],
+    },
+    "manage_schedules": {
+        "type": "object",
+        "properties": {
+            "ok": {"type": "boolean"},
+            "count": {"type": "integer"},
+            "schedules": {"type": "array", "items": {"type": "object"}},
+            "schedule": {"type": "object"},
+        },
+        "required": ["ok"],
+    },
+    "get_channel_insights": {
+        "type": "object",
+        "properties": {
+            "ok": {"type": "boolean"},
+            "totals": {"type": "object"},
+            "by_platform": {"type": "object"},
+            "channels": {"type": "array", "items": {"type": "object"}},
+            "alerts": {"type": "array", "items": {"type": "object"}},
+            "alert_counts": {"type": "object"},
+        },
+        "required": ["ok", "totals", "alerts"],
+    },
+    "install_mcp_config": {
+        "type": "object",
+        "properties": {
+            "ok": {"type": "boolean"},
+            "dry_run": {"type": "boolean"},
+            "client": {"type": "string"},
+            "transport": {"type": "string"},
+            "server_name": {"type": "string"},
+            "path": {"type": "string"},
+            "config": {"type": "object"},
+        },
+        "required": ["ok", "client", "transport", "path"],
     },
 }
 
@@ -3056,7 +3970,7 @@ class McpStdioServer:
         b = self.backend
         a = dict(args or {})
 
-        if name in ("run_campaign", "scan_accounts", "collect_channel_metrics") and bool(a.get("async_task", False)):
+        if name in ("run_campaign", "scan_accounts", "collect_channel_metrics", "run_cookie_robot") and bool(a.get("async_task", False)):
             sync_args = {k: v for k, v in a.items() if k != "async_task"}
             task_info = self.tasks.create_and_start(
                 lambda: self._call_tool(name, sync_args),
@@ -3130,6 +4044,8 @@ class McpStdioServer:
                 include_links=bool(a.get("include_links", True)),
                 include_interactive=bool(a.get("include_interactive", True)),
                 auto_start=bool(a.get("auto_start", False)),
+                mode=str(a.get("mode") or "full"),
+                highlight_refs=bool(a.get("highlight_refs", False)),
             )
         elif name == "browser_interact":
             data = b.browser_interact(
@@ -3361,6 +4277,71 @@ class McpStdioServer:
                 proxy_url=str(a.get("proxy_url") or ""),
                 max_filesize_mb=int(a.get("max_filesize_mb") or 120),
             )
+        elif name == "browser_highlight_refs":
+            data = b.browser_highlight_refs(
+                str(a["profile"]),
+                clear=bool(a.get("clear", False)),
+                tab_index=a.get("tab_index"),
+                refresh_snapshot=bool(a.get("refresh_snapshot", True)),
+            )
+        elif name == "browser_record_actions":
+            data = b.browser_record_actions(
+                str(a["profile"]),
+                action=str(a.get("action") or "status"),
+                tab_index=a.get("tab_index"),
+                name=str(a.get("name") or ""),
+                save_workflow=bool(a.get("save_workflow", False)),
+                auto_start=bool(a.get("auto_start", False)),
+            )
+        elif name == "run_cookie_robot":
+            data = b.run_cookie_robot(
+                action=str(a.get("action") or "run"),
+                profile_ref=str(a.get("profile") or ""),
+                profile_ids=a.get("profile_ids"),
+                preset_id=str(a.get("preset_id") or ""),
+                custom_urls=a.get("custom_urls"),
+                max_concurrent=int(a.get("max_concurrent") or 2),
+                headless=bool(a.get("headless", True)),
+            )
+        elif name == "manage_schedules":
+            data = b.manage_schedules(
+                action=str(a.get("action") or "list"),
+                schedule=a.get("schedule"),
+                schedule_id=str(a.get("schedule_id") or ""),
+                enabled_only=bool(a.get("enabled_only", False)),
+                target_type=str(a.get("target_type") or ""),
+                now_iso=str(a.get("now_iso") or ""),
+            )
+        elif name == "get_channel_insights":
+            data = b.get_channel_insights(
+                collect_batch=bool(a.get("collect_batch", False)),
+                profile_ref=str(a.get("profile") or ""),
+                profile_ids=a.get("profile_ids"),
+                platform=str(a.get("platform") or ""),
+                auto_start=bool(a.get("auto_start", True)),
+                max_concurrent=int(a.get("max_concurrent") or 2),
+                stale_hours=float(a.get("stale_hours") or 48.0),
+                follower_drop_pct=float(a.get("follower_drop_pct") or 5.0),
+                view_spike_ratio=float(a.get("view_spike_ratio") or 1.5),
+                view_spike_min_delta=int(a.get("view_spike_min_delta") or 1000),
+            )
+        elif name == "install_mcp_config":
+            data = b.install_mcp_config(
+                client=str(a["client"]),
+                transport=str(a.get("transport") or "stdio"),
+                target_path=str(a.get("target_path") or ""),
+                workspace_dir=str(a.get("workspace_dir") or ""),
+                server_name=str(a.get("server_name") or ""),
+                dry_run=bool(a.get("dry_run", False)),
+            )
+        elif name == "diversify_fingerprints":
+            data = b.diversify_fingerprints(
+                profile_ref=str(a.get("profile") or ""),
+                profile_ids=a.get("profile_ids"),
+                force_duplicates=bool(a.get("force_duplicates", True)),
+                force_all=bool(a.get("force_all", False)),
+                include_params=bool(a.get("include_params", True)),
+            )
         else:
             raise ValueError(f"Unknown tool: {name}")
 
@@ -3372,30 +4353,215 @@ class McpStdioServer:
             out["structuredContent"] = data
         return out
 
+    @staticmethod
+    def _json_resource(uri: str, payload: Any) -> dict[str, Any]:
+        return {
+            "contents": [
+                {
+                    "uri": uri,
+                    "mimeType": "application/json",
+                    "text": json.dumps(payload, ensure_ascii=False, indent=2),
+                }
+            ]
+        }
+
     def _read_resource(self, uri: str) -> dict[str, Any]:
         if uri == "cloak://profiles":
-            data = self.backend.find_profiles(limit=200)
-            return {
-                "contents": [
-                    {
-                        "uri": uri,
-                        "mimeType": "application/json",
-                        "text": json.dumps(data, ensure_ascii=False, indent=2),
-                    }
-                ]
-            }
+            return self._json_resource(uri, self.backend.find_profiles(limit=200))
         if uri == "cloak://agent-guide":
             guide = (
                 "# DuzkBrowser Manager — AI Agent Guide\n\n"
                 "1. Call `find_profiles` (filter by account email, @handle, Facebook UID, platform, or group) to locate the target profile.\n"
                 "2. Call `start_profile` to open the browser with its isolated fingerprint & proxy and obtain `debug_port` / `ws_endpoint`.\n"
-                "3. Use `browser_snapshot` instead of raw HTML to save context tokens and get ready-to-click selectors.\n"
-                "4. Use `browser_interact`, `browser_eval_js`, `browser_screenshot`, or `run_workflow` for automation and data extraction.\n"
-                "5. Call `get_2fa_otp` when a login screen requests TOTP.\n"
+                "3. Use `browser_snapshot` (`mode='compact'` or `'diff'`) instead of raw HTML to save context tokens and get ready-to-click `[eN]` refs.\n"
+                "4. Use `browser_click_ref`, `browser_type_ref`, `browser_highlight_refs`, `browser_record_actions`, or `run_workflow` for automation.\n"
+                "5. Call `get_2fa_otp` when a login screen requests TOTP, and `get_channel_insights` to audit KPIs & alerts.\n"
                 "6. Call `stop_profile` when finished to save session cookies and update `detected_accounts`.\n"
             )
             return {"contents": [{"uri": uri, "mimeType": "text/markdown", "text": guide}]}
+        if uri == "cloak://analytics/summary":
+            return self._json_resource(uri, self.backend.get_channel_analytics(action="summary", limit=200))
+        if uri == "cloak://campaigns":
+            return self._json_resource(uri, self.backend.manage_campaigns(action="list"))
+        if uri == "cloak://content-library":
+            return self._json_resource(uri, self.backend.content_library(action="list"))
+        if uri == "cloak://affiliate-links":
+            return self._json_resource(uri, self.backend.affiliate_links(action="list"))
+        if uri == "cloak://workflows":
+            return self._json_resource(uri, self.backend.list_warmup_presets())
+
+        if uri.startswith("cloak://profile/"):
+            pid = urllib.parse.unquote(uri[len("cloak://profile/") :]).strip("/")
+            if not pid:
+                raise KeyError(f"Unknown resource URI: {uri}")
+            return self._json_resource(uri, self.backend.get_profile_detail(pid))
+
+        if uri.startswith("cloak://analytics/"):
+            pid = urllib.parse.unquote(uri[len("cloak://analytics/") :]).strip("/")
+            if not pid:
+                raise KeyError(f"Unknown resource URI: {uri}")
+            summary = self.backend.get_channel_analytics(action="summary", profile_ref=pid, limit=50)
+            history = self.backend.get_channel_analytics(action="history", profile_ref=pid, limit=50)
+            return self._json_resource(uri, {"ok": True, "profile": pid, "summary": summary, "history": history})
+
+        if uri.startswith("cloak://campaigns/"):
+            cid = urllib.parse.unquote(uri[len("cloak://campaigns/") :]).strip("/")
+            if not cid:
+                raise KeyError(f"Unknown resource URI: {uri}")
+            all_camps = self.backend.manage_campaigns(action="list")
+            camp = next((c for c in (all_camps.get("campaigns") or []) if c.get("id") == cid), None)
+            if camp is None:
+                raise KeyError(f"Unknown campaign resource: {uri}")
+            plan = None
+            with suppress(Exception):
+                plan = self.backend.manage_campaigns(action="plan", campaign_id=cid)
+            history = None
+            with suppress(Exception):
+                history = self.backend.manage_campaigns(action="history", campaign_id=cid, limit=50)
+            return self._json_resource(uri, {"ok": True, "campaign": camp, "plan": plan, "history": history})
+
         raise KeyError(f"Unknown resource URI: {uri}")
+
+    @staticmethod
+    def _prompt_definitions() -> list[dict[str, Any]]:
+        return [
+            {
+                "name": "open-account-profile",
+                "description": "Find the profile logged into a specific social/Google account, start it, and take a snapshot.",
+                "arguments": [{"name": "account", "description": "Email, @handle, or profile name", "required": True}],
+            },
+            {
+                "name": "daily-creator-warmup",
+                "description": "Run daily pre-login Cookie Robot or social warm-up across profiles and check account health.",
+                "arguments": [
+                    {"name": "platform", "description": "Optional platform filter (e.g. Facebook, TikTok, YouTube, Shopee)", "required": False},
+                    {"name": "preset_id", "description": "Optional Cookie Robot or warm-up preset ID", "required": False},
+                ],
+            },
+            {
+                "name": "affiliate-product-to-post",
+                "description": "Turn a saved affiliate product link & content template into a tracked social post and pre-fill it via CDP.",
+                "arguments": [
+                    {"name": "profile", "description": "Target profile ID, name, or account", "required": True},
+                    {"name": "product_query", "description": "Product keyword, link ID, or affiliate URL", "required": False},
+                    {"name": "platform", "description": "Target studio platform (Facebook, TikTok Studio, YouTube Studio)", "required": False},
+                ],
+            },
+            {
+                "name": "seeding-campaign-launch",
+                "description": "Plan, check anti-duplicate ledger & rate limits, and launch a multi-account affiliate seeding campaign.",
+                "arguments": [
+                    {"name": "campaign_id", "description": "Campaign ID in CampaignStore (or leave blank to list)", "required": False},
+                    {"name": "auto_submit", "description": "Whether to auto-submit comments (true/false)", "required": False},
+                ],
+            },
+            {
+                "name": "multi-channel-kpi-audit",
+                "description": "Collect channel KPIs across TikTok Studio, YouTube Studio, and Facebook and audit insights & alerts.",
+                "arguments": [
+                    {"name": "platform", "description": "Optional platform filter (TikTok Studio, YouTube Studio, Facebook)", "required": False},
+                    {"name": "stale_hours", "description": "Hours threshold before metrics are flagged stale (default 48)", "required": False},
+                ],
+            },
+        ]
+
+    @classmethod
+    def _render_prompt(cls, pname: str, pargs: dict[str, Any]) -> dict[str, Any]:
+        if pname == "open-account-profile":
+            acc = str(pargs.get("account") or "")
+            return {
+                "description": "Open and inspect a profile by account identifier.",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": {
+                            "type": "text",
+                            "text": (
+                                f"Find the CloakBrowser profile matching '{acc}' using `find_profiles`, "
+                                "launch it with `start_profile`, then call `browser_snapshot` to report the current page."
+                            ),
+                        },
+                    }
+                ],
+            }
+        if pname == "daily-creator-warmup":
+            platform = str(pargs.get("platform") or "all platforms").strip()
+            preset_id = str(pargs.get("preset_id") or "preset-cookie-robot-vn").strip()
+            return {
+                "description": "Daily pre-login Cookie Robot / creator warm-up and health check workflow.",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": {
+                            "type": "text",
+                            "text": (
+                                f"1. Call `find_profiles` (filter platform='{platform}' if specific) and `warmup_schedule` (action='get').\n"
+                                f"2. Call `list_warmup_presets` or `run_cookie_robot` with `preset_id='{preset_id}'` on eligible profiles.\n"
+                                "3. Verify session health with `check_account_health` and summarize warmed/checkpointed accounts."
+                            ),
+                        },
+                    }
+                ],
+            }
+        if pname == "affiliate-product-to-post":
+            profile = str(pargs.get("profile") or "").strip()
+            product_query = str(pargs.get("product_query") or "").strip()
+            platform = str(pargs.get("platform") or "TikTok Studio").strip()
+            return {
+                "description": "Convert affiliate product offer and content template into a tracked social post package.",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": {
+                            "type": "text",
+                            "text": (
+                                f"1. Inspect `affiliate_links` (action='list') and `content_library` (action='list') for product '{product_query}'.\n"
+                                f"2. Call `prepare_social_post` for profile '{profile}' on '{platform}' with `open_in_browser=True`.\n"
+                                "3. Verify the pre-filled composer using `browser_snapshot` (mode='compact') before user review."
+                            ),
+                        },
+                    }
+                ],
+            }
+        if pname == "seeding-campaign-launch":
+            cid = str(pargs.get("campaign_id") or "").strip()
+            auto_sub = str(pargs.get("auto_submit") or "false").strip().lower()
+            return {
+                "description": "Plan and execute a multi-account seeding campaign with anti-duplicate safety.",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": {
+                            "type": "text",
+                            "text": (
+                                f"1. Call `manage_campaigns` (action='list' or action='plan', campaign_id='{cid}') to review eligible Live profiles and deduplicated targets.\n"
+                                f"2. Launch `run_campaign` (campaign_id='{cid}', auto_submit={auto_sub}) respecting cooldown & daily post caps.\n"
+                                "3. Export execution results with `export_campaign_report`."
+                            ),
+                        },
+                    }
+                ],
+            }
+        if pname == "multi-channel-kpi-audit":
+            platform = str(pargs.get("platform") or "").strip()
+            stale_hours = str(pargs.get("stale_hours") or "48").strip()
+            return {
+                "description": "Collect multi-channel KPIs and audit portfolio alerts & movers.",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": {
+                            "type": "text",
+                            "text": (
+                                f"1. Call `get_channel_insights` (collect_batch=True, platform='{platform}', stale_hours={stale_hours}) to refresh KPIs and detect alerts.\n"
+                                "2. Review `alerts` (follower_drop, view_spike, checkpoint_or_die, stale_metrics) and `movers`.\n"
+                                "3. Optionally export a spreadsheet via `get_channel_analytics` (action='export', fmt='xlsx')."
+                            ),
+                        },
+                    }
+                ],
+            }
+        raise KeyError(f"Unknown prompt: {pname}")
 
     def handle_message(self, msg: dict[str, Any]) -> dict[str, Any] | None:
         method = str(msg.get("method") or "")
@@ -3478,41 +4644,69 @@ class McpStdioServer:
                             "description": "Best practices for controlling DuzkBrowser profiles via MCP.",
                             "mimeType": "text/markdown",
                         },
+                        {
+                            "uri": "cloak://analytics/summary",
+                            "name": "Channel Analytics Summary",
+                            "description": "Latest multi-channel KPI summary with growth deltas.",
+                            "mimeType": "application/json",
+                        },
+                        {
+                            "uri": "cloak://campaigns",
+                            "name": "Affiliate & Seeding Campaigns",
+                            "description": "Configured multi-account seeding and affiliate campaigns.",
+                            "mimeType": "application/json",
+                        },
+                        {
+                            "uri": "cloak://content-library",
+                            "name": "Content Templates Library",
+                            "description": "Saved Spintax social content templates and clipped product metadata.",
+                            "mimeType": "application/json",
+                        },
+                        {
+                            "uri": "cloak://affiliate-links",
+                            "name": "Affiliate Links Catalog",
+                            "description": "Saved Shopee, TikTok Shop, Amazon, and AccessTrade affiliate offers.",
+                            "mimeType": "application/json",
+                        },
+                        {
+                            "uri": "cloak://workflows",
+                            "name": "Workflow & Cookie Robot Presets",
+                            "description": "Built-in, social warm-up, Cookie Robot, and custom user workflow presets.",
+                            "mimeType": "application/json",
+                        },
+                    ]
+                }
+            elif method == "resources/templates/list":
+                result = {
+                    "resourceTemplates": [
+                        {
+                            "uriTemplate": "cloak://profile/{id}",
+                            "name": "Profile Detail",
+                            "description": "Full profile config, proxy, detected accounts, vault fields, and live CDP state.",
+                            "mimeType": "application/json",
+                        },
+                        {
+                            "uriTemplate": "cloak://analytics/{profile_id}",
+                            "name": "Profile Channel Analytics",
+                            "description": "KPI summary and historical snapshots for a specific profile.",
+                            "mimeType": "application/json",
+                        },
+                        {
+                            "uriTemplate": "cloak://campaigns/{id}",
+                            "name": "Campaign Detail & Plan",
+                            "description": "Campaign config, anti-duplicate task plan, and recent execution history.",
+                            "mimeType": "application/json",
+                        },
                     ]
                 }
             elif method == "resources/read":
                 result = self._read_resource(str(params.get("uri") or ""))
             elif method == "prompts/list":
-                result = {
-                    "prompts": [
-                        {
-                            "name": "open-account-profile",
-                            "description": "Find the profile logged into a specific social/Google account, start it, and take a snapshot.",
-                            "arguments": [{"name": "account", "description": "Email, @handle, or profile name", "required": True}],
-                        }
-                    ]
-                }
+                result = {"prompts": self._prompt_definitions()}
             elif method == "prompts/get":
                 pname = str(params.get("name") or "")
                 pargs = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
-                if pname != "open-account-profile":
-                    raise KeyError(f"Unknown prompt: {pname}")
-                acc = str(pargs.get("account") or "")
-                result = {
-                    "description": "Open and inspect a profile by account identifier.",
-                    "messages": [
-                        {
-                            "role": "user",
-                            "content": {
-                                "type": "text",
-                                "text": (
-                                    f"Find the CloakBrowser profile matching '{acc}' using `find_profiles`, "
-                                    "launch it with `start_profile`, then call `browser_snapshot` to report the current page."
-                                ),
-                            },
-                        }
-                    ],
-                }
+                result = self._render_prompt(pname, pargs)
             else:
                 return {
                     "jsonrpc": "2.0",

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "DuzkBrowser Affiliate Clipper",
-  "version": "2.1.0",
-  "description": "Lưu link sản phẩm & nội dung affiliate từ Shopee/Lazada/TikTok Shop vào DuzkBrowser Local API (127.0.0.1:19995) bằng Bearer Token.",
+  "version": "2.2.0",
+  "description": "Lưu link sản phẩm & nội dung affiliate từ Shopee/Lazada/TikTok Shop vào DuzkBrowser Local API (127.0.0.1:19995) qua Pairing PIN hoặc Bearer Token.",
   "permissions": [
     "activeTab",
     "storage"
@@ -15,8 +15,13 @@
     "https://affiliate.lazada.vn/*",
     "https://shop.tiktok.com/*",
     "https://affiliate.tiktok.com/*",
+    "https://affiliate-vn.tiktok.com/*",
+    "https://seller-vn.tiktok.com/*",
+    "https://seller.tiktok.com/*",
     "http://127.0.0.1:19995/*",
-    "http://localhost:19995/*"
+    "http://localhost:19995/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
   ],
   "icons": {
     "16": "icons/icon16.png",
@@ -55,10 +60,17 @@
         "https://lazada.vn/*",
         "https://affiliate.lazada.vn/*",
         "https://shop.tiktok.com/*",
-        "https://affiliate.tiktok.com/*"
+        "https://affiliate.tiktok.com/*",
+        "https://affiliate-vn.tiktok.com/*",
+        "https://seller-vn.tiktok.com/*",
+        "https://seller.tiktok.com/*"
       ],
       "js": [
+        "niche_matcher.js",
         "content_lazada_tiktok.js"
+      ],
+      "css": [
+        "content_style.css"
       ],
       "run_at": "document_idle"
     }

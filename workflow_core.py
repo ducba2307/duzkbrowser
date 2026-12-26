@@ -1067,3 +1067,27 @@ def run_batch_workflow(
         "failed": failed,
         "results": results,
     }
+
+
+def resolve_workflow_or_preset(
+    target_id: str,
+    workflow_store: WorkflowStore | None = None,
+) -> dict[str, Any] | None:
+    """Look up a workflow or built-in preset by ID across WorkflowStore and presets."""
+    clean_id = str(target_id or "").strip()
+    if not clean_id:
+        return None
+    if workflow_store is not None:
+        found = workflow_store.get(clean_id)
+        if found is not None:
+            return found
+    for preset in builtin_presets():
+        if str(preset.get("id") or "") == clean_id:
+            return copy.deepcopy(preset)
+    with suppress(Exception):
+        import warmup_presets
+
+        for preset in warmup_presets.cookie_robot_presets():
+            if str(preset.get("id") or "") == clean_id:
+                return copy.deepcopy(preset)
+    return None

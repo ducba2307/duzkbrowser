@@ -10,6 +10,7 @@ from pathlib import Path
 import queue
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
@@ -62,6 +63,9 @@ class ContentAffiliateDialog(tk.Toplevel):
         self._camp_stop_event = threading.Event()
         self._camp_running = False
         self._analytics_collecting = False
+        self._analytics_thread: threading.Thread | None = None
+        self._ui_queue: queue.Queue = queue.Queue()
+        self._ui_poll_after_id = None
         self._worker_open_lock = threading.Lock()
         self._profiles_by_id: dict[str, dict] = {
             str(p.get("id") or ""): p for p in self.profiles if p.get("id")
@@ -70,10 +74,16 @@ class ContentAffiliateDialog(tk.Toplevel):
         self._editing_link_id = ""
         self._editing_campaign_id = ""
         self._planned_tasks: list[dict] = []
+        self._store_mtimes: dict[str, int] = {}
+        self._last_focus_reload_ts: float = 0.0
+        self._picker_content_map: dict[str, dict] = {}
+        self._picker_link_map: dict[str, dict] = {}
+        self._camp_profile_vars: dict[str, tk.BooleanVar] = {}
+        self._latest_insights: dict = {}
 
         self.title("Content, Đăng bài & Chiến dịch Affiliate")
-        self.geometry("1040x740")
-        self.minsize(880, 620)
+        self.geometry("1080x780")
+        self.minsize(900, 650)
         self.transient(parent)
 
         self._profile_map: dict[str, dict] = {}
@@ -103,6 +113,12 @@ class ContentAffiliateDialog(tk.Toplevel):
         ttk.Label(top_bar, text="Content & Affiliate Hub", style="Section.TLabel").pack(side="left")
         prof_box_wrap = ttk.Frame(top_bar)
         prof_box_wrap.pack(side="right")
+        self.refresh_all_btn = ttk.Button(
+            prof_box_wrap,
+            text="🔄 Làm mới",
+            command=lambda: self._reload_all_stores(force=True),
+        )
+        self.refresh_all_btn.pack(side="left", padx=(0, 10))
         ttk.Label(prof_box_wrap, text="Hồ sơ áp dụng:").pack(side="left", padx=(0, 6))
         self.profile_box = ttk.Combobox(
             prof_box_wrap,
@@ -151,16 +167,120 @@ class ContentAffiliateDialog(tk.Toplevel):
         self._refresh_links()
         self._refresh_campaigns()
         self._refresh_analytics()
+        self._refresh_pickers()
+        self._store_mtimes = self._snapshot_store_mtimes()
         _theme_dialog(self)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.bind("<Escape>", lambda _e: self._on_close())
+        self.bind("<FocusIn>", self._on_dialog_focus_in)
+        self.notebook.bind("<<NotebookTabChanged>>", lambda _e: self._reload_all_stores(force=False))
+        self._ui_poll_after_id = self.after(40, self._poll_ui_queue)
+
+    def _poll_ui_queue(self) -> None:
+        if not self.winfo_exists():
+            return
+        while True:
+            try:
+                fn = self._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            with suppress(tk.TclError, RuntimeError):
+                fn()
+        with suppress(tk.TclError, RuntimeError):
+            if self.winfo_exists():
+                self._ui_poll_after_id = self.after(40, self._poll_ui_queue)
 
     def _on_close(self) -> None:
         self._camp_stop_event.set()
+        if self._ui_poll_after_id is not None:
+            with suppress(tk.TclError, RuntimeError):
+                self.after_cancel(self._ui_poll_after_id)
+            self._ui_poll_after_id = None
+        while not self._ui_queue.empty():
+            with suppress(queue.Empty):
+                self._ui_queue.get_nowait()
         self.destroy()
 
     def _current_profile(self) -> dict:
         return self._profile_map.get(self.profile_var.get(), {})
+
+    def _snapshot_store_mtimes(self) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for key, store_obj in (
+            ("contents", self.content_store),
+            ("links", self.affiliate_store),
+            ("campaigns", self.campaign_store),
+            ("metrics", self.metrics_store),
+        ):
+            p = getattr(store_obj, "path", None)
+            try:
+                out[key] = p.stat().st_mtime_ns if p and p.exists() else 0
+            except OSError:
+                out[key] = 0
+        return out
+
+    def _on_dialog_focus_in(self, event=None) -> None:
+        if event is not None and getattr(event, "widget", None) is not self:
+            return
+        now = time.monotonic()
+        if (now - self._last_focus_reload_ts) < 0.8:
+            return
+        self._last_focus_reload_ts = now
+        self._reload_all_stores(force=False)
+
+    def _reload_all_stores(self, *, force: bool = False) -> bool:
+        current_mtimes = self._snapshot_store_mtimes()
+        if not force and current_mtimes == self._store_mtimes:
+            return False
+        self._store_mtimes = current_mtimes
+        with suppress(Exception):
+            self.content_store.load()
+        with suppress(Exception):
+            self.affiliate_store.load()
+        with suppress(Exception):
+            self.campaign_store.load()
+        self._refresh_contents(preserve_selection=True)
+        self._refresh_links(preserve_selection=True)
+        self._refresh_campaigns(preserve_selection=True)
+        self._refresh_analytics()
+        self._refresh_pickers()
+        if force:
+            self.status_var.set("Đã làm mới toàn bộ Kho Content, Link Affiliate, Chiến dịch & Analytics.")
+        else:
+            self.status_var.set("Đã tự động đồng bộ dữ liệu mới từ đĩa.")
+        return True
+
+    def _refresh_pickers(self) -> None:
+        content_items = self.content_store.list_items()
+        self._picker_content_map = {}
+        content_labels: list[str] = []
+        for item in content_items:
+            cid = str(item.get("id") or "")
+            lbl = f"{item.get('title') or 'Content'} [{item.get('platform') or 'Chung'}] ({cid[:6]})"
+            self._picker_content_map[lbl] = item
+            content_labels.append(lbl)
+
+        link_items = self.affiliate_store.list_items()
+        self._picker_link_map = {}
+        link_labels: list[str] = []
+        for link in link_items:
+            lid = str(link.get("id") or "")
+            lbl = f"{link.get('name') or 'Link'} [{link.get('network') or 'Khác'}] ({lid[:6]})"
+            self._picker_link_map[lbl] = link
+            link_labels.append(lbl)
+
+        for attr_box, attr_var, labels in (
+            ("pub_content_picker", "pub_content_picker_var", content_labels),
+            ("camp_content_picker", "camp_content_picker_var", content_labels),
+            ("pub_link_picker", "pub_link_picker_var", link_labels),
+            ("camp_link_picker", "camp_link_picker_var", link_labels),
+        ):
+            box = getattr(self, attr_box, None)
+            var = getattr(self, attr_var, None)
+            if box is not None:
+                box.configure(values=labels)
+                if var is not None and var.get() and var.get() not in labels:
+                    var.set("")
 
     def _build_content_tab(self, parent: ttk.Frame) -> None:
         parent.columnconfigure(0, weight=2)
@@ -271,7 +391,12 @@ class ContentAffiliateDialog(tk.Toplevel):
         if folder:
             self.c_media_var.set(folder)
 
-    def _refresh_contents(self) -> None:
+    def _refresh_contents(self, *, preserve_selection: bool = False) -> None:
+        selected_id = ""
+        if preserve_selection:
+            sel = self.content_tree.selection()
+            if sel:
+                selected_id = sel[0]
         for iid in self.content_tree.get_children():
             self.content_tree.delete(iid)
         pf = self.content_filter_var.get()
@@ -283,6 +408,10 @@ class ContentAffiliateDialog(tk.Toplevel):
                 iid=item["id"],
                 values=(item["title"], item["platform"], item["hashtags"]),
             )
+        if preserve_selection and selected_id and self.content_tree.exists(selected_id):
+            self.content_tree.selection_set(selected_id)
+        self._refresh_pickers()
+        self._store_mtimes = self._snapshot_store_mtimes()
 
     def _new_content(self) -> None:
         self._editing_content_id = ""
@@ -485,7 +614,12 @@ class ContentAffiliateDialog(tk.Toplevel):
             row=4, column=0, columnspan=2, sticky="ew", pady=(4, 0)
         )
 
-    def _refresh_links(self) -> None:
+    def _refresh_links(self, *, preserve_selection: bool = False) -> None:
+        selected_id = ""
+        if preserve_selection:
+            sel = self.aff_tree.selection()
+            if sel:
+                selected_id = sel[0]
         for iid in self.aff_tree.get_children():
             self.aff_tree.delete(iid)
         nf = self.aff_filter_var.get()
@@ -497,6 +631,10 @@ class ContentAffiliateDialog(tk.Toplevel):
                 iid=item["id"],
                 values=(item["name"], item["network"], item["default_utm_campaign"]),
             )
+        if preserve_selection and selected_id and self.aff_tree.exists(selected_id):
+            self.aff_tree.selection_set(selected_id)
+        self._refresh_pickers()
+        self._store_mtimes = self._snapshot_store_mtimes()
 
     def _new_link(self) -> None:
         self._editing_link_id = ""
@@ -600,38 +738,71 @@ class ContentAffiliateDialog(tk.Toplevel):
         self.pub_aff_url_var = tk.StringVar()
         self.pub_hashtags_var = tk.StringVar()
         self.pub_media_var = tk.StringVar()
+        self.pub_content_picker_var = tk.StringVar()
+        self.pub_link_picker_var = tk.StringVar()
 
-        ttk.Label(parent, text="Kênh đăng bài:").grid(row=0, column=0, sticky="w", padx=(0, 8), pady=4)
+        picker_bar = ttk.LabelFrame(parent, text="Nạp nhanh từ Kho Content & Link Affiliate", padding=6)
+        picker_bar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        picker_bar.columnconfigure(1, weight=1)
+        picker_bar.columnconfigure(4, weight=1)
+
+        ttk.Label(picker_bar, text="Mẫu Content:").grid(row=0, column=0, sticky="w", padx=(0, 6))
+        self.pub_content_picker = ttk.Combobox(
+            picker_bar,
+            textvariable=self.pub_content_picker_var,
+            values=[],
+            state="readonly",
+            width=26,
+        )
+        self.pub_content_picker.grid(row=0, column=1, sticky="ew", padx=(0, 4))
+        self.pub_content_picker.bind("<<ComboboxSelected>>", lambda _e: self._apply_pub_content_picker())
+        ttk.Button(picker_bar, text="Nạp", width=5, command=self._apply_pub_content_picker).grid(
+            row=0, column=2, padx=(0, 12)
+        )
+
+        ttk.Label(picker_bar, text="Link Affiliate:").grid(row=0, column=3, sticky="w", padx=(0, 6))
+        self.pub_link_picker = ttk.Combobox(
+            picker_bar,
+            textvariable=self.pub_link_picker_var,
+            values=[],
+            state="readonly",
+            width=26,
+        )
+        self.pub_link_picker.grid(row=0, column=4, sticky="ew", padx=(0, 4))
+        self.pub_link_picker.bind("<<ComboboxSelected>>", lambda _e: self._apply_pub_link_picker())
+        ttk.Button(picker_bar, text="Nạp", width=5, command=self._apply_pub_link_picker).grid(row=0, column=5)
+
+        ttk.Label(parent, text="Kênh đăng bài:").grid(row=1, column=0, sticky="w", padx=(0, 8), pady=4)
         ttk.Combobox(
             parent,
             textvariable=self.pub_platform_var,
             values=list(creator_ops.PUBLISHER_DESTINATIONS.keys()),
             state="readonly",
             width=26,
-        ).grid(row=0, column=1, sticky="w", pady=4)
+        ).grid(row=1, column=1, sticky="w", pady=4)
 
-        ttk.Label(parent, text="File Video / Ảnh:").grid(row=1, column=0, sticky="w", padx=(0, 8), pady=4)
+        ttk.Label(parent, text="File Video / Ảnh:").grid(row=2, column=0, sticky="w", padx=(0, 8), pady=4)
         media_row = ttk.Frame(parent)
-        media_row.grid(row=1, column=1, sticky="ew", pady=4)
+        media_row.grid(row=2, column=1, sticky="ew", pady=4)
         ttk.Entry(media_row, textvariable=self.pub_media_var).pack(side="left", fill="x", expand=True)
         ttk.Button(media_row, text="Chọn file…", command=self._pick_publish_media).pack(side="left", padx=(6, 0))
         ttk.Button(media_row, text="⬇ Tải yt-dlp (Proxy)", command=self._download_ytdlp_media).pack(side="left", padx=(6, 0))
 
-        ttk.Label(parent, text="Tiêu đề (YouTube):").grid(row=2, column=0, sticky="w", padx=(0, 8), pady=4)
-        ttk.Entry(parent, textvariable=self.pub_title_var).grid(row=2, column=1, sticky="ew", pady=4)
+        ttk.Label(parent, text="Tiêu đề (YouTube):").grid(row=3, column=0, sticky="w", padx=(0, 8), pady=4)
+        ttk.Entry(parent, textvariable=self.pub_title_var).grid(row=3, column=1, sticky="ew", pady=4)
 
-        ttk.Label(parent, text="Link Affiliate gốc:").grid(row=3, column=0, sticky="w", padx=(0, 8), pady=4)
-        ttk.Entry(parent, textvariable=self.pub_aff_url_var).grid(row=3, column=1, sticky="ew", pady=4)
+        ttk.Label(parent, text="Link Affiliate gốc:").grid(row=4, column=0, sticky="w", padx=(0, 8), pady=4)
+        ttk.Entry(parent, textvariable=self.pub_aff_url_var).grid(row=4, column=1, sticky="ew", pady=4)
 
-        ttk.Label(parent, text="Hashtags:").grid(row=4, column=0, sticky="w", padx=(0, 8), pady=4)
-        ttk.Entry(parent, textvariable=self.pub_hashtags_var).grid(row=4, column=1, sticky="ew", pady=4)
+        ttk.Label(parent, text="Hashtags:").grid(row=5, column=0, sticky="w", padx=(0, 8), pady=4)
+        ttk.Entry(parent, textvariable=self.pub_hashtags_var).grid(row=5, column=1, sticky="ew", pady=4)
 
-        ttk.Label(parent, text="Mẫu Caption (Spintax):").grid(row=5, column=0, sticky="nw", padx=(0, 8), pady=4)
+        ttk.Label(parent, text="Mẫu Caption (Spintax):").grid(row=6, column=0, sticky="nw", padx=(0, 8), pady=4)
         self.pub_caption_text = tk.Text(parent, height=5, wrap="word")
-        self.pub_caption_text.grid(row=5, column=1, sticky="ew", pady=4)
+        self.pub_caption_text.grid(row=6, column=1, sticky="ew", pady=4)
 
         btn_row = ttk.Frame(parent)
-        btn_row.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(6, 6))
+        btn_row.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(6, 6))
         ttk.Button(btn_row, text="Xem trước (Render Spintax + Sub-ID)", command=self._preview_publish_pkg).pack(side="left")
         ttk.Button(btn_row, text="Copy Caption", command=self._copy_publish_caption).pack(side="left", padx=(8, 0))
         ttk.Button(
@@ -641,10 +812,50 @@ class ContentAffiliateDialog(tk.Toplevel):
             command=self._launch_publish_cdp,
         ).pack(side="right")
 
-        ttk.Label(parent, text="Bản xem trước sau khi render:").grid(row=7, column=0, columnspan=2, sticky="w")
+        ttk.Label(parent, text="Bản xem trước sau khi render:").grid(row=8, column=0, columnspan=2, sticky="w")
         self.pub_preview_text = tk.Text(parent, height=6, wrap="word", state="disabled")
-        self.pub_preview_text.grid(row=8, column=0, columnspan=2, sticky="nsew", pady=(4, 0))
-        parent.rowconfigure(8, weight=1)
+        self.pub_preview_text.grid(row=9, column=0, columnspan=2, sticky="nsew", pady=(4, 0))
+        parent.rowconfigure(9, weight=1)
+
+    def _apply_pub_content_picker(self, item_id: str | None = None) -> dict | None:
+        item = (
+            self.content_store.get(item_id)
+            if item_id
+            else self._picker_content_map.get(self.pub_content_picker_var.get())
+        )
+        if not item:
+            return None
+        self.pub_title_var.set(str(item.get("title") or ""))
+        self.pub_caption_text.delete("1.0", "end")
+        self.pub_caption_text.insert("1.0", str(item.get("caption_template") or ""))
+        self.pub_hashtags_var.set(str(item.get("hashtags") or ""))
+        plat_map = {
+            "tiktok": "TikTok Studio",
+            "youtube": "YouTube Studio",
+            "facebook": "Facebook",
+        }
+        mapped_plat = plat_map.get(str(item.get("platform") or "").strip().lower())
+        if mapped_plat and mapped_plat in creator_ops.PUBLISHER_DESTINATIONS:
+            self.pub_platform_var.set(mapped_plat)
+        media_folder = str(item.get("media_folder") or "").strip()
+        if media_folder and Path(media_folder).is_file() and not self.pub_media_var.get().strip():
+            self.pub_media_var.set(media_folder)
+        self.status_var.set(f"Đã nạp mẫu content “{item.get('title') or ''}” vào Đăng bài đa kênh.")
+        return item
+
+    def _apply_pub_link_picker(self, item_id: str | None = None) -> dict | None:
+        link = (
+            self.affiliate_store.get(item_id)
+            if item_id
+            else self._picker_link_map.get(self.pub_link_picker_var.get())
+        )
+        if not link:
+            return None
+        self.pub_aff_url_var.set(str(link.get("base_url") or ""))
+        if not self.pub_title_var.get().strip():
+            self.pub_title_var.set(str(link.get("name") or ""))
+        self.status_var.set(f"Đã nạp link affiliate “{link.get('name') or ''}” vào Đăng bài đa kênh.")
+        return link
 
     def _pick_publish_media(self) -> None:
         paths = filedialog.askopenfilenames(
@@ -713,7 +924,9 @@ class ContentAffiliateDialog(tk.Toplevel):
                     )
                 )
 
-        threading.Thread(target=_work, daemon=True).start()
+        t = threading.Thread(target=_work, daemon=True)
+        self._analytics_thread = t
+        t.start()
 
     def _build_current_publish_pkg(self) -> dict:
         prof = self._current_profile() or {"id": "", "name": "Profile"}
@@ -796,11 +1009,15 @@ class ContentAffiliateDialog(tk.Toplevel):
                     f"File: {'OK' if res['file_uploaded'] else 'Chọn tay'} · "
                     f"Caption: {'Đã điền' if res['caption_filled'] else 'Đã copy clipboard'}"
                 )
-                self.after(0, lambda: self.status_var.set(msg))
+                self._safe_ui_call(lambda msg=msg: self.status_var.set(msg))
             except Exception as exc:
-                self.after(0, lambda err=str(exc): messagebox.showerror("Lỗi nạp bài đăng", err, parent=self))
+                self._safe_ui_call(
+                    lambda err=str(exc): messagebox.showerror("Lỗi nạp bài đăng", err, parent=self)
+                )
 
-        threading.Thread(target=_work, daemon=True).start()
+        t = threading.Thread(target=_work, daemon=True)
+        self._analytics_thread = t
+        t.start()
 
     # ---- Tab 4: Multi-Account Seeding & Affiliate Campaigns ----
     def _build_campaign_tab(self, parent: ttk.Frame) -> None:
@@ -843,13 +1060,45 @@ class ContentAffiliateDialog(tk.Toplevel):
         self.camp_daily_limit_var = tk.StringVar(value="0")
         self.camp_aff_var = tk.StringVar()
         self.camp_tags_var = tk.StringVar()
+        self.camp_content_picker_var = tk.StringVar()
+        self.camp_link_picker_var = tk.StringVar()
+        self.camp_profiles_count_var = tk.StringVar(value="0 hồ sơ (trống = tất cả hợp lệ)")
 
-        ttk.Label(right, text="Tên chiến dịch:").grid(row=0, column=0, sticky="w", padx=(0, 8), pady=3)
-        ttk.Entry(right, textvariable=self.camp_name_var).grid(row=0, column=1, sticky="ew", pady=3)
+        picker_bar = ttk.LabelFrame(right, text="Nạp nhanh từ Kho Content & Link Affiliate", padding=5)
+        picker_bar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        picker_bar.columnconfigure(1, weight=1)
+        picker_bar.columnconfigure(4, weight=1)
+        ttk.Label(picker_bar, text="Content:").grid(row=0, column=0, sticky="w", padx=(0, 4))
+        self.camp_content_picker = ttk.Combobox(
+            picker_bar,
+            textvariable=self.camp_content_picker_var,
+            values=[],
+            state="readonly",
+            width=20,
+        )
+        self.camp_content_picker.grid(row=0, column=1, sticky="ew", padx=(0, 4))
+        self.camp_content_picker.bind("<<ComboboxSelected>>", lambda _e: self._apply_camp_content_picker())
+        ttk.Button(picker_bar, text="Nạp", width=4, command=self._apply_camp_content_picker).grid(
+            row=0, column=2, padx=(0, 10)
+        )
+        ttk.Label(picker_bar, text="Link:").grid(row=0, column=3, sticky="w", padx=(0, 4))
+        self.camp_link_picker = ttk.Combobox(
+            picker_bar,
+            textvariable=self.camp_link_picker_var,
+            values=[],
+            state="readonly",
+            width=20,
+        )
+        self.camp_link_picker.grid(row=0, column=4, sticky="ew", padx=(0, 4))
+        self.camp_link_picker.bind("<<ComboboxSelected>>", lambda _e: self._apply_camp_link_picker())
+        ttk.Button(picker_bar, text="Nạp", width=4, command=self._apply_camp_link_picker).grid(row=0, column=5)
 
-        ttk.Label(right, text="Nền tảng / An toàn:").grid(row=1, column=0, sticky="w", padx=(0, 8), pady=3)
+        ttk.Label(right, text="Tên chiến dịch:").grid(row=1, column=0, sticky="w", padx=(0, 8), pady=3)
+        ttk.Entry(right, textvariable=self.camp_name_var).grid(row=1, column=1, sticky="ew", pady=3)
+
+        ttk.Label(right, text="Nền tảng / An toàn:").grid(row=2, column=0, sticky="w", padx=(0, 8), pady=3)
         plat_row = ttk.Frame(right)
-        plat_row.grid(row=1, column=1, sticky="ew", pady=3)
+        plat_row.grid(row=2, column=1, sticky="ew", pady=3)
         ttk.Combobox(
             plat_row,
             textvariable=self.camp_platform_var,
@@ -862,25 +1111,73 @@ class ContentAffiliateDialog(tk.Toplevel):
         ttk.Label(plat_row, text="Tối đa/ngày:").pack(side="left", padx=(12, 4))
         ttk.Entry(plat_row, textvariable=self.camp_daily_limit_var, width=7).pack(side="left")
 
-        ttk.Label(right, text="Link Affiliate gốc:").grid(row=2, column=0, sticky="w", padx=(0, 8), pady=3)
-        ttk.Entry(right, textvariable=self.camp_aff_var).grid(row=2, column=1, sticky="ew", pady=3)
+        ttk.Label(right, text="Link Affiliate gốc:").grid(row=3, column=0, sticky="w", padx=(0, 8), pady=3)
+        ttk.Entry(right, textvariable=self.camp_aff_var).grid(row=3, column=1, sticky="ew", pady=3)
 
-        ttk.Label(right, text="Danh sách URL mục tiêu\n(mỗi dòng 1 link):").grid(row=3, column=0, sticky="nw", padx=(0, 8), pady=3)
-        self.camp_urls_text = tk.Text(right, height=4, wrap="none")
-        self.camp_urls_text.grid(row=3, column=1, sticky="ew", pady=3)
+        prof_box = ttk.LabelFrame(right, text="Hồ sơ chạy chiến dịch (multi-select)", padding=5)
+        prof_box.grid(row=4, column=0, columnspan=2, sticky="ew", pady=3)
+        prof_hdr = ttk.Frame(prof_box)
+        prof_hdr.pack(fill="x", pady=(0, 3))
+        ttk.Button(
+            prof_hdr,
+            text="Chọn tất cả",
+            command=lambda: self._set_campaign_profile_ids([str(p.get("id") or "") for p in self.profiles if p.get("id")]),
+        ).pack(side="left")
+        ttk.Button(
+            prof_hdr,
+            text="Bỏ chọn",
+            command=lambda: self._set_campaign_profile_ids([]),
+        ).pack(side="left", padx=(6, 0))
+        ttk.Label(prof_hdr, textvariable=self.camp_profiles_count_var, style="Muted.TLabel").pack(side="right")
 
-        ttk.Label(right, text="Nội dung Seeding\n(Spintax):").grid(row=4, column=0, sticky="nw", padx=(0, 8), pady=3)
-        self.camp_caption_text = tk.Text(right, height=4, wrap="word")
-        self.camp_caption_text.grid(row=4, column=1, sticky="ew", pady=3)
+        chk_wrap = ttk.Frame(prof_box)
+        chk_wrap.pack(fill="x")
+        self.camp_profiles_canvas = tk.Canvas(chk_wrap, height=64, highlightthickness=0)
+        chk_sb = ttk.Scrollbar(chk_wrap, orient="vertical", command=self.camp_profiles_canvas.yview)
+        self.camp_profiles_inner = ttk.Frame(self.camp_profiles_canvas)
+        self.camp_profiles_inner.bind(
+            "<Configure>",
+            lambda _e: self.camp_profiles_canvas.configure(scrollregion=self.camp_profiles_canvas.bbox("all")),
+        )
+        self.camp_profiles_canvas.create_window((0, 0), window=self.camp_profiles_inner, anchor="nw")
+        self.camp_profiles_canvas.configure(yscrollcommand=chk_sb.set)
+        self.camp_profiles_canvas.pack(side="left", fill="x", expand=True)
+        chk_sb.pack(side="right", fill="y")
+
+        self._camp_profile_vars = {}
+        for idx, prof in enumerate(self.profiles):
+            pid = str(prof.get("id") or "").strip()
+            if not pid:
+                continue
+            var = tk.BooleanVar(value=False)
+            self._camp_profile_vars[pid] = var
+            pname = str(prof.get("name") or pid[:8])
+            pplat = str(prof.get("platform") or "Khác")
+            pstat = str(prof.get("account_status") or "Đang nuôi")
+            cb = ttk.Checkbutton(
+                self.camp_profiles_inner,
+                text=f"{pname} ({pplat} · {pstat})",
+                variable=var,
+                command=self._update_camp_profiles_count,
+            )
+            cb.grid(row=idx // 2, column=idx % 2, sticky="w", padx=(0, 14), pady=1)
+
+        ttk.Label(right, text="Danh sách URL mục tiêu\n(mỗi dòng 1 link):").grid(row=5, column=0, sticky="nw", padx=(0, 8), pady=3)
+        self.camp_urls_text = tk.Text(right, height=3, wrap="none")
+        self.camp_urls_text.grid(row=5, column=1, sticky="ew", pady=3)
+
+        ttk.Label(right, text="Nội dung Seeding\n(Spintax):").grid(row=6, column=0, sticky="nw", padx=(0, 8), pady=3)
+        self.camp_caption_text = tk.Text(right, height=3, wrap="word")
+        self.camp_caption_text.grid(row=6, column=1, sticky="ew", pady=3)
 
         cbtns = ttk.Frame(right)
-        cbtns.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(6, 4))
+        cbtns.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(5, 3))
         ttk.Button(cbtns, text="Lưu chiến dịch", command=self._save_campaign).pack(side="left")
         ttk.Button(cbtns, text="Lập kế hoạch chống trùng", command=self._plan_campaign).pack(side="left", padx=(6, 0))
         ttk.Button(cbtns, text="Ghi nhận hoàn tất (Ledger)", command=self._mark_plan_recorded).pack(side="right")
 
         auto_row = ttk.Frame(right)
-        auto_row.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(2, 4))
+        auto_row.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(2, 4))
         self.camp_auto_submit_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(
             auto_row,
@@ -903,7 +1200,7 @@ class ContentAffiliateDialog(tk.Toplevel):
         self.camp_run_btn.pack(side="right")
 
         prog_row = ttk.Frame(right)
-        prog_row.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        prog_row.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(0, 5))
         self.camp_progress = ttk.Progressbar(prog_row, mode="determinate", maximum=100, value=0)
         self.camp_progress.pack(side="left", fill="x", expand=True)
         self.camp_progress_var = tk.StringVar(value="Sẵn sàng")
@@ -911,14 +1208,68 @@ class ContentAffiliateDialog(tk.Toplevel):
             side="right", padx=(8, 0)
         )
 
-        self.camp_plan_text = tk.Text(right, height=7, wrap="word", state="disabled")
-        self.camp_plan_text.grid(row=8, column=0, columnspan=2, sticky="nsew")
-        right.rowconfigure(8, weight=1)
+        self.camp_plan_text = tk.Text(right, height=5, wrap="word", state="disabled")
+        self.camp_plan_text.grid(row=10, column=0, columnspan=2, sticky="nsew")
+        right.rowconfigure(10, weight=1)
+        self._update_camp_profiles_count()
+
+    def _selected_campaign_profile_ids(self) -> list[str]:
+        return [pid for pid, var in self._camp_profile_vars.items() if var.get()]
+
+    def _set_campaign_profile_ids(self, profile_ids: list[str] | tuple[str, ...] | set[str]) -> None:
+        wanted = {str(pid).strip() for pid in (profile_ids or []) if str(pid).strip()}
+        for pid, var in self._camp_profile_vars.items():
+            var.set(pid in wanted)
+        self._update_camp_profiles_count()
+
+    def _update_camp_profiles_count(self) -> None:
+        total = len(self._camp_profile_vars)
+        chosen = len(self._selected_campaign_profile_ids())
+        if chosen == 0:
+            self.camp_profiles_count_var.set(f"0/{total} đã chọn (trống = tất cả hồ sơ hợp lệ)")
+        else:
+            self.camp_profiles_count_var.set(f"{chosen}/{total} hồ sơ đã chọn")
+
+    def _apply_camp_content_picker(self, item_id: str | None = None) -> dict | None:
+        item = (
+            self.content_store.get(item_id)
+            if item_id
+            else self._picker_content_map.get(self.camp_content_picker_var.get())
+        )
+        if not item:
+            return None
+        if not self.camp_name_var.get().strip():
+            self.camp_name_var.set(str(item.get("title") or ""))
+        plat = str(item.get("platform") or "").strip()
+        if plat in ("Facebook", "TikTok", "YouTube", "Shopee"):
+            self.camp_platform_var.set(plat)
+        self.camp_caption_text.delete("1.0", "end")
+        self.camp_caption_text.insert("1.0", str(item.get("caption_template") or ""))
+        self.camp_tags_var.set(str(item.get("hashtags") or ""))
+        self.status_var.set(f"Đã nạp mẫu content “{item.get('title') or ''}” vào Chiến dịch Seeding.")
+        return item
+
+    def _apply_camp_link_picker(self, item_id: str | None = None) -> dict | None:
+        link = (
+            self.affiliate_store.get(item_id)
+            if item_id
+            else self._picker_link_map.get(self.camp_link_picker_var.get())
+        )
+        if not link:
+            return None
+        self.camp_aff_var.set(str(link.get("base_url") or ""))
+        if not self.camp_name_var.get().strip():
+            self.camp_name_var.set(str(link.get("name") or ""))
+        self.status_var.set(f"Đã nạp link affiliate “{link.get('name') or ''}” vào Chiến dịch Seeding.")
+        return link
 
     def _safe_ui_call(self, fn) -> None:
-        with suppress(tk.TclError, RuntimeError):
-            if self.winfo_exists():
-                self.after(0, fn)
+        if threading.current_thread() is threading.main_thread():
+            with suppress(tk.TclError, RuntimeError):
+                if self.winfo_exists():
+                    fn()
+            return
+        self._ui_queue.put(fn)
 
     def _append_campaign_log(self, line: str) -> None:
         if not self.winfo_exists():
@@ -1107,9 +1458,14 @@ class ContentAffiliateDialog(tk.Toplevel):
         self.camp_progress_var.set("Đang dừng…")
         self.status_var.set("Đang yêu cầu dừng chiến dịch seeding…")
 
-    def _refresh_campaigns(self) -> None:
+    def _refresh_campaigns(self, *, preserve_selection: bool = False) -> None:
         if not hasattr(self, "campaign_tree"):
             return
+        selected_id = ""
+        if preserve_selection:
+            sel = self.campaign_tree.selection()
+            if sel:
+                selected_id = sel[0]
         for iid in self.campaign_tree.get_children():
             self.campaign_tree.delete(iid)
         for camp in self.campaign_store.load():
@@ -1119,6 +1475,9 @@ class ContentAffiliateDialog(tk.Toplevel):
                 iid=camp["id"],
                 values=(camp.get("name", ""), camp.get("platform", ""), len(camp.get("target_urls") or [])),
             )
+        if preserve_selection and selected_id and self.campaign_tree.exists(selected_id):
+            self.campaign_tree.selection_set(selected_id)
+        self._store_mtimes = self._snapshot_store_mtimes()
 
     def _new_campaign(self) -> None:
         self._editing_campaign_id = ""
@@ -1127,8 +1486,10 @@ class ContentAffiliateDialog(tk.Toplevel):
         self.camp_cooldown_var.set("0")
         self.camp_daily_limit_var.set("0")
         self.camp_aff_var.set("")
+        self.camp_tags_var.set("")
         self.camp_urls_text.delete("1.0", "end")
         self.camp_caption_text.delete("1.0", "end")
+        self._set_campaign_profile_ids([])
 
     def _on_campaign_select(self) -> None:
         sel = self.campaign_tree.selection()
@@ -1143,15 +1504,18 @@ class ContentAffiliateDialog(tk.Toplevel):
         self.camp_cooldown_var.set(str(int(camp.get("min_interval_seconds") or 0)))
         self.camp_daily_limit_var.set(str(int(camp.get("max_daily_posts") or 0)))
         self.camp_aff_var.set(camp.get("affiliate_base_url", ""))
+        self.camp_tags_var.set(camp.get("hashtags", ""))
         self.camp_urls_text.delete("1.0", "end")
         self.camp_urls_text.insert("1.0", "\n".join(camp.get("target_urls") or []))
         self.camp_caption_text.delete("1.0", "end")
         self.camp_caption_text.insert("1.0", camp.get("caption_template", ""))
+        self._set_campaign_profile_ids(camp.get("profile_ids") or [])
 
     def _save_campaign(self) -> dict | None:
         try:
             cooldown_val = max(0, int(float((self.camp_cooldown_var.get() or "0").strip())))
             daily_val = max(0, int(float((self.camp_daily_limit_var.get() or "0").strip())))
+            selected_profile_ids = self._selected_campaign_profile_ids()
             saved = self.campaign_store.upsert(
                 {
                     "id": self._editing_campaign_id,
@@ -1160,6 +1524,8 @@ class ContentAffiliateDialog(tk.Toplevel):
                     "min_interval_seconds": cooldown_val,
                     "max_daily_posts": daily_val,
                     "affiliate_base_url": self.camp_aff_var.get().strip(),
+                    "hashtags": self.camp_tags_var.get().strip(),
+                    "profile_ids": selected_profile_ids,
                     "target_urls": self.camp_urls_text.get("1.0", "end").strip(),
                     "caption_template": self.camp_caption_text.get("1.0", "end").strip(),
                 }
@@ -1168,7 +1534,9 @@ class ContentAffiliateDialog(tk.Toplevel):
             messagebox.showerror("Không thể lưu chiến dịch", str(exc), parent=self)
             return None
         self._editing_campaign_id = saved["id"]
-        self._refresh_campaigns()
+        self._refresh_campaigns(preserve_selection=True)
+        if self.campaign_tree.exists(saved["id"]):
+            self.campaign_tree.selection_set(saved["id"])
         self.status_var.set(f"Đã lưu chiến dịch “{saved['name']}”.")
         return saved
 
@@ -1185,6 +1553,7 @@ class ContentAffiliateDialog(tk.Toplevel):
         camp = self._save_campaign() if not self._editing_campaign_id else self.campaign_store.get(self._editing_campaign_id)
         if not camp:
             return
+        camp = {**camp, "profile_ids": self._selected_campaign_profile_ids()}
         plan = self.campaign_ledger.plan_tasks(camp, self.profiles)
         self._planned_tasks = list(plan.get("tasks") or [])
         lines = [
@@ -1249,7 +1618,7 @@ class ContentAffiliateDialog(tk.Toplevel):
 
     def _build_analytics_tab(self, parent: ttk.Frame) -> None:
         parent.columnconfigure(0, weight=1)
-        parent.rowconfigure(1, weight=1)
+        parent.rowconfigure(2, weight=1)
 
         toolbar = ttk.Frame(parent)
         toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
@@ -1266,11 +1635,18 @@ class ContentAffiliateDialog(tk.Toplevel):
 
         self.analytics_collect_btn = ttk.Button(
             toolbar,
-            text="Thu thập số liệu hồ sơ đang chọn (CDP)",
+            text="Thu thập hồ sơ đang chọn (CDP)",
             style="Accent.TButton",
             command=self._collect_selected_channel_metrics,
         )
         self.analytics_collect_btn.pack(side="left", padx=(8, 0))
+
+        self.analytics_batch_btn = ttk.Button(
+            toolbar,
+            text="⚡ Thu thập hàng loạt",
+            command=self._collect_batch_channel_metrics,
+        )
+        self.analytics_batch_btn.pack(side="left", padx=(6, 0))
 
         ttk.Button(
             toolbar,
@@ -1288,8 +1664,23 @@ class ContentAffiliateDialog(tk.Toplevel):
             command=self._refresh_analytics,
         ).pack(side="right", padx=(0, 6))
 
+        insights_bar = ttk.LabelFrame(parent, text="Insights & Cảnh báo Portfolio", padding=8)
+        insights_bar.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        self.analytics_insights_var = tk.StringVar(value="Tổng quan: Chưa có dữ liệu kênh.")
+        self.analytics_alerts_var = tk.StringVar(value="Cảnh báo: Không có.")
+        self.analytics_alerts_detail_var = tk.StringVar(value="")
+        ttk.Label(insights_bar, textvariable=self.analytics_insights_var, font=("Segoe UI Semibold", 9)).pack(
+            anchor="w"
+        )
+        ttk.Label(insights_bar, textvariable=self.analytics_alerts_var, style="Muted.TLabel").pack(
+            anchor="w", pady=(2, 0)
+        )
+        ttk.Label(insights_bar, textvariable=self.analytics_alerts_detail_var, style="Muted.TLabel").pack(
+            anchor="w", pady=(2, 0)
+        )
+
         tree_wrap = ttk.Frame(parent)
-        tree_wrap.grid(row=1, column=0, sticky="nsew")
+        tree_wrap.grid(row=2, column=0, sticky="nsew")
         tree_wrap.columnconfigure(0, weight=1)
         tree_wrap.rowconfigure(0, weight=1)
 
@@ -1299,7 +1690,7 @@ class ContentAffiliateDialog(tk.Toplevel):
             columns=cols,
             show="headings",
             selectmode="browse",
-            height=14,
+            height=12,
         )
         col_specs = (
             ("profile", "Hồ sơ", 170, "w"),
@@ -1324,7 +1715,7 @@ class ContentAffiliateDialog(tk.Toplevel):
 
         self.analytics_summary_var = tk.StringVar(value="Chưa có dữ liệu kênh.")
         ttk.Label(parent, textvariable=self.analytics_summary_var, style="Muted.TLabel").grid(
-            row=2, column=0, sticky="w", pady=(8, 0)
+            row=3, column=0, sticky="w", pady=(8, 0)
         )
 
     def _refresh_analytics(self) -> None:
@@ -1349,11 +1740,132 @@ class ContentAffiliateDialog(tk.Toplevel):
                     str(row.get("timestamp") or "").replace("T", " "),
                 ),
             )
+        insights = analytics_core.compute_channel_insights(self.metrics_store, profiles=self.profiles)
+        self._latest_insights = insights
+        totals = insights.get("totals") or {}
+        counts = insights.get("alert_counts") or {}
+        alerts = insights.get("alerts") or []
+        movers = insights.get("movers") or {}
+        top_views = (movers.get("views_up") or [None])[0]
+        top_mover_txt = (
+            f" · Top Mover: {top_views.get('profile_name')} (+{int(top_views.get('delta_views') or 0):,} views)"
+            if isinstance(top_views, dict)
+            else ""
+        )
+        self.analytics_insights_var.set(
+            f"Portfolio: {totals.get('channels_count', 0)} kênh · "
+            f"Followers: {int(totals.get('followers') or 0):,} · "
+            f"Views: {int(totals.get('views') or 0):,} · "
+            f"Likes: {int(totals.get('likes') or 0):,} · "
+            f"Engagement: {float(totals.get('engagement_rate') or 0.0):.2f}%{top_mover_txt}"
+        )
+        if counts.get("total", 0) > 0:
+            self.analytics_alerts_var.set(
+                f"Cảnh báo ({counts.get('total', 0)}): "
+                f"Checkpoint/Die={counts.get('checkpoint_or_die', 0)} · "
+                f"Tụt Follower={counts.get('follower_drop', 0)} · "
+                f"Dữ liệu cũ={counts.get('stale_metrics', 0)} · "
+                f"View Spike={counts.get('view_spike', 0)}"
+            )
+            self.analytics_alerts_detail_var.set(" | ".join(str(a.get("message") or "") for a in alerts[:2]))
+        else:
+            self.analytics_alerts_var.set("Cảnh báo: Tất cả kênh ổn định, không có cảnh báo bất thường.")
+            self.analytics_alerts_detail_var.set("")
+
         self.analytics_summary_var.set(
             f"Hiển thị {len(rows)} kênh (tổng {len(self.metrics_store.snapshots)} bản ghi lịch sử)."
             if rows
             else "Chưa có dữ liệu kênh. Chọn hồ sơ ở góc trên bên phải và bấm Thu thập số liệu (CDP)."
         )
+        self._store_mtimes = self._snapshot_store_mtimes()
+
+    def _build_batch_analytics_targets(self) -> list[dict]:
+        targets: list[dict] = []
+        fallback_plat = self.analytics_platform_var.get().strip() or "TikTok Studio"
+        for prof in self.profiles:
+            pid = str(prof.get("id") or "").strip()
+            if not pid:
+                continue
+            acc_status = str(prof.get("account_status") or "").strip().lower()
+            if acc_status in ("checkpoint", "die"):
+                continue
+            norm_plat = analytics_core.normalize_platform_name(str(prof.get("platform") or ""))
+            if norm_plat in analytics_core.CHANNEL_STUDIO_URLS:
+                targets.append({"profile": prof, "platform": norm_plat})
+        if not targets:
+            for prof in self.profiles:
+                pid = str(prof.get("id") or "").strip()
+                worker = self.workers.get(pid) if pid else None
+                if worker and worker.is_alive():
+                    targets.append({"profile": prof, "platform": fallback_plat})
+        if not targets:
+            cur = self._current_profile()
+            if cur and cur.get("id"):
+                targets.append({"profile": cur, "platform": fallback_plat})
+        return targets
+
+    def _collect_batch_channel_metrics(self) -> None:
+        if self._analytics_collecting:
+            return
+        targets = self._build_batch_analytics_targets()
+        if not targets:
+            messagebox.showwarning(
+                "Không có kênh hợp lệ",
+                "Không tìm thấy hồ sơ TikTok / YouTube / Facebook nào đang hoạt động để thu thập hàng loạt.",
+                parent=self,
+            )
+            return
+
+        self._analytics_collecting = True
+        self.analytics_collect_btn.configure(state="disabled")
+        self.analytics_batch_btn.configure(state="disabled")
+        self.status_var.set(f"Đang thu thập hàng loạt cho {len(targets)} kênh…")
+
+        def _on_progress(info: dict) -> None:
+            comp = int(info.get("completed") or 0)
+            tot = max(1, int(info.get("total") or 1))
+            pname = str(info.get("profile_name") or info.get("profile_id") or "")
+            plat = str(info.get("platform") or "")
+            self._safe_ui_call(
+                lambda: self.status_var.set(f"Batch Analytics [{comp}/{tot}]: {pname} ({plat})")
+            )
+
+        def _work() -> None:
+            try:
+                summary = analytics_core.collect_batch_channel_metrics(
+                    targets,
+                    store=self.metrics_store,
+                    endpoint_resolver=self._ensure_profile_cdp,
+                    max_concurrent=2,
+                    on_progress=_on_progress,
+                )
+
+                def _ui_done() -> None:
+                    self._analytics_collecting = False
+                    self.analytics_collect_btn.configure(state="normal")
+                    self.analytics_batch_btn.configure(state="normal")
+                    self._refresh_analytics()
+                    self.status_var.set(
+                        f"Batch Analytics hoàn tất: OK {summary['ok_count']}/{summary['total']} · "
+                        f"Lỗi {summary['failed_count']} · Bỏ qua {summary['skipped_count']}."
+                    )
+
+                self._safe_ui_call(_ui_done)
+            except Exception as exc:
+                err_msg = str(exc)
+
+                def _ui_err() -> None:
+                    self._analytics_collecting = False
+                    self.analytics_collect_btn.configure(state="normal")
+                    self.analytics_batch_btn.configure(state="normal")
+                    self.status_var.set(f"Lỗi thu thập hàng loạt: {err_msg}")
+                    messagebox.showerror("Lỗi Batch Analytics", err_msg, parent=self)
+
+                self._safe_ui_call(_ui_err)
+
+        t = threading.Thread(target=_work, daemon=True)
+        self._analytics_thread = t
+        t.start()
 
     def _collect_selected_channel_metrics(self) -> None:
         if self._analytics_collecting:
@@ -1366,6 +1878,7 @@ class ContentAffiliateDialog(tk.Toplevel):
         platform = self.analytics_platform_var.get().strip() or "TikTok Studio"
         self._analytics_collecting = True
         self.analytics_collect_btn.configure(state="disabled")
+        self.analytics_batch_btn.configure(state="disabled")
         self.status_var.set(f"Đang thu thập số liệu {platform} cho “{prof.get('name')}”…")
 
         def _work() -> None:
@@ -1394,6 +1907,7 @@ class ContentAffiliateDialog(tk.Toplevel):
                 def _ui_done() -> None:
                     self._analytics_collecting = False
                     self.analytics_collect_btn.configure(state="normal")
+                    self.analytics_batch_btn.configure(state="normal")
                     self._refresh_analytics()
                     self.status_var.set(
                         f"Đã thu thập {saved['platform']} cho “{saved['profile_name']}” "
@@ -1409,12 +1923,15 @@ class ContentAffiliateDialog(tk.Toplevel):
                 def _ui_err() -> None:
                     self._analytics_collecting = False
                     self.analytics_collect_btn.configure(state="normal")
+                    self.analytics_batch_btn.configure(state="normal")
                     self.status_var.set(f"Lỗi thu thập số liệu: {err_msg}")
                     messagebox.showerror("Lỗi thu thập số liệu kênh", err_msg, parent=self)
 
                 self._safe_ui_call(_ui_err)
 
-        threading.Thread(target=_work, daemon=True).start()
+        t = threading.Thread(target=_work, daemon=True)
+        self._analytics_thread = t
+        t.start()
 
     def _export_analytics_report(self, fmt: str) -> None:
         ext = ".xlsx" if fmt == "xlsx" else ".csv"
@@ -1456,7 +1973,13 @@ class WarmupQueueDialog(tk.Toplevel):
         self.assigned_profile_ids = assigned_profile_ids
         self.on_updated = on_updated
 
-        self.presets = warmup_presets.social_warmup_presets()
+        self.social_presets = warmup_presets.social_warmup_presets()
+        self.cookie_robot_presets = [
+            p
+            for p in workflow_core.builtin_presets()
+            if "cookie-robot-" in str(p.get("id") or "").lower()
+        ]
+        self.presets = self.social_presets + self.cookie_robot_presets
         self._preset_map = {p["name"]: p for p in self.presets}
         self._ui_queue: queue.Queue = queue.Queue()
         self._stop_event = threading.Event()
@@ -1494,15 +2017,15 @@ class WarmupQueueDialog(tk.Toplevel):
         self.preset_desc_var = tk.StringVar()
 
         ttk.Label(cfg, text="Kịch bản Warm-up:").grid(row=0, column=0, sticky="w", padx=(0, 8), pady=4)
-        preset_box = ttk.Combobox(
+        self.preset_box = ttk.Combobox(
             cfg,
             textvariable=self.preset_var,
             values=[self._auto_match_label, *[p["name"] for p in self.presets]],
             state="readonly",
             width=36,
         )
-        preset_box.grid(row=0, column=1, sticky="ew", padx=(0, 14), pady=4)
-        preset_box.bind("<<ComboboxSelected>>", lambda _e: self._on_preset_changed())
+        self.preset_box.grid(row=0, column=1, sticky="ew", padx=(0, 14), pady=4)
+        self.preset_box.bind("<<ComboboxSelected>>", lambda _e: self._on_preset_changed())
 
         ttk.Label(cfg, text="Số luồng song song:").grid(row=0, column=2, sticky="w", padx=(0, 8), pady=4)
         ttk.Spinbox(cfg, from_=1, to=4, textvariable=self.concurrency_var, width=6, state="readonly").grid(
@@ -1554,6 +2077,15 @@ class WarmupQueueDialog(tk.Toplevel):
             text="Đồng bộ Platform & Tags từ tài khoản đã quét",
             command=self._sync_platforms_from_detected,
         ).pack(side="right")
+
+        self.cookie_robot_btn = ttk.Button(
+            opts_row,
+            text="🍪 Cookie Robot (Pre-Login)",
+            command=self._select_cookie_robot_preset,
+        )
+        self.cookie_robot_btn.pack(side="right", padx=(0, 8))
+        if not self.cookie_robot_presets:
+            self.cookie_robot_btn.configure(state="disabled")
 
         ttk.Label(cfg, textvariable=self.preset_desc_var, style="Muted.TLabel").grid(
             row=3, column=0, columnspan=4, sticky="w", pady=(4, 0)
@@ -1631,11 +2163,25 @@ class WarmupQueueDialog(tk.Toplevel):
         self._on_preset_changed()
         self._refresh_queue()
         _theme_dialog(self)
-        self.after(150, self._poll_queue)
+        self._poll_after_id = self.after(150, self._poll_queue)
 
     def _append_log(self, line: str) -> None:
         self.log_text.insert("end", line + "\n")
         self.log_text.see("end")
+
+    def _select_cookie_robot_preset(self) -> None:
+        if not self.cookie_robot_presets:
+            return
+        names = [p["name"] for p in self.cookie_robot_presets]
+        cur = self.preset_var.get()
+        if cur in names:
+            next_idx = (names.index(cur) + 1) % len(names)
+            chosen_name = names[next_idx]
+        else:
+            chosen_name = names[0]
+        self.preset_var.set(chosen_name)
+        self._on_preset_changed()
+        self.summary_var.set(f"Đã chọn chế độ {chosen_name} ({len(self._queued_profiles)} hồ sơ).")
 
     def _on_preset_changed(self) -> None:
         choice = self.preset_var.get()
@@ -1777,7 +2323,7 @@ class WarmupQueueDialog(tk.Toplevel):
                 )
                 page = context.pages[0] if context.pages else context.new_page()
                 chosen_preset = (
-                    warmup_presets.pick_preset_for_profile(profile, self.presets)
+                    warmup_presets.pick_preset_for_profile(profile, self.social_presets)
                     if auto_match
                     else preset
                 )
@@ -1970,7 +2516,7 @@ class WarmupQueueDialog(tk.Toplevel):
                 self._append_log(f"Lỗi hàng đợi: {payload}")
                 messagebox.showerror("Lỗi Warm-up Queue", str(payload), parent=self)
 
-        self.after(150, self._poll_queue)
+        self._poll_after_id = self.after(150, self._poll_queue)
 
     def _on_close(self) -> None:
         if self._running:
@@ -1981,6 +2527,10 @@ class WarmupQueueDialog(tk.Toplevel):
             ):
                 return
             self._stop_event.set()
+        if getattr(self, "_poll_after_id", None) is not None:
+            with contextlib.suppress(tk.TclError, RuntimeError):
+                self.after_cancel(self._poll_after_id)
+            self._poll_after_id = None
         self.destroy()
 
 

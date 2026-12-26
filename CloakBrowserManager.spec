@@ -30,6 +30,8 @@ hiddenimports = [
     'cloak_mcp_server',
     'creator_ops',
     'analytics_core',
+    'automation_scheduler',
+    'mcp_config_writer',
     'dialogs_creator',
     'dialogs_integrations',
 ]

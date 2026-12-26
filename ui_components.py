@@ -63,19 +63,35 @@ def _format_hardware_override(profile: dict) -> str:
         parts.append(f"{cores} cores")
     if memory:
         parts.append(f"{memory} GB RAM")
+    quota_raw = str(profile.get("fp_storage_quota") or "").strip()
+    if quota_raw.isdigit() and int(quota_raw) >= 1024:
+        parts.append(f"{int(quota_raw) // 1024} GB Quota")
     return " / ".join(parts) if parts else "Mặc định"
 
 
 def _format_screen_override(profile: dict) -> str:
     width = str(profile.get("fp_screen_width") or "").strip()
     height = str(profile.get("fp_screen_height") or "").strip()
+    base = ""
     if width and height:
-        return f"{width}x{height}"
-    if width:
-        return f"Rộng {width}"
-    if height:
-        return f"Cao {height}"
-    return "Mặc định"
+        base = f"{width}x{height}"
+    elif width:
+        base = f"Rộng {width}"
+    elif height:
+        base = f"Cao {height}"
+    if not base:
+        return "Mặc định"
+    extras: list[str] = []
+    dpr = str(profile.get("fp_dpr") or "").strip()
+    if dpr:
+        extras.append(f"@{dpr}x")
+    scheme = str(profile.get("fp_color_scheme") or "").strip().lower()
+    if scheme in ("light", "dark"):
+        extras.append(scheme.capitalize())
+    taskbar = str(profile.get("fp_taskbar_height") or "").strip()
+    if taskbar:
+        extras.append(f"TB {taskbar}px")
+    return f"{base} ({', '.join(extras)})" if extras else base
 
 
 class SidebarNav(ttk.Frame):

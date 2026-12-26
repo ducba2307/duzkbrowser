@@ -22,7 +22,30 @@ from urllib.parse import urlparse
 APP_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ENGINE_KIND = "chromium_legacy"
 ADRYFISH_RELEASES_API = "https://api.github.com/repos/adryfish/fingerprint-chromium/releases?per_page=8"
-STORAGE_QUOTA_BUCKETS: tuple[int, ...] = (10_000, 20_000, 50_000, 100_000)
+STORAGE_QUOTA_BUCKETS: tuple[int, ...] = (
+    8_192,
+    12_288,
+    16_384,
+    20_480,
+    24_576,
+    32_768,
+    40_960,
+    49_152,
+    65_536,
+    81_920,
+    98_304,
+    131_072,
+    163_840,
+    196_608,
+    262_144,
+    327_680,
+)
+VALID_WEBRTC_POLICIES: tuple[str, ...] = (
+    "default",
+    "default_public_interface_only",
+    "default_public_and_private_interfaces",
+    "disable_non_proxied_udp",
+)
 
 _TRANSIENT_RENAME_ATTEMPTS = 10
 _TRANSIENT_RENAME_DELAY = 0.25
@@ -229,11 +252,69 @@ def _find_exe_in_dir(entry: Path) -> Path | None:
     return None
 
 
+def _resolve_storage_quota(seed: int, profile: dict[str, Any] | None = None) -> int:
+    """Resolve storage quota (MB), honoring valid explicit override before deterministic bucket."""
+    if profile:
+        raw_quota = profile.get("fp_storage_quota")
+        if raw_quota not in (None, "", 0, "0"):
+            with suppress(TypeError, ValueError):
+                quota = int(raw_quota)
+                if 1_024 <= quota <= 2_097_152:
+                    return quota
+    return deterministic_storage_quota(seed)
+
+
 def _resolve_taskbar_height(profile: dict[str, Any]) -> int:
+    """Resolve Windows taskbar height (px), honoring explicit override when set."""
+    raw_height = profile.get("fp_taskbar_height")
+    if raw_height not in (None, "", "auto"):
+        with suppress(TypeError, ValueError):
+            height = int(raw_height)
+            if 0 <= height <= 128:
+                return height
     raw = str(profile.get("fp_platform_version") or "").strip()
     major = int(raw.split(".")[0]) if raw and raw.split(".")[0].isdigit() else 15
     # Win11 exposes 48px taskbar; Win10 (platformVersion 10.x) exposes 40px.
     return 48 if major >= 13 else 40
+
+
+def _resolve_platform_value(profile: dict[str, Any] | None) -> str:
+    persona = str((profile or {}).get("persona") or "windows").strip().lower()
+    if persona == "macos":
+        return "macos"
+    if persona == "linux":
+        return "linux"
+    return "windows"
+
+
+def _append_runtime_env_args(args: list[str], profile: dict[str, Any] | None) -> None:
+    """Append coherent runtime environment flags shared across Chromium engine adapters."""
+    if not profile:
+        return
+
+    color_scheme = str(profile.get("fp_color_scheme") or "").strip().lower()
+    if color_scheme == "dark" and "--force-dark-mode" not in args:
+        args.append("--force-dark-mode")
+
+    raw_dpr = profile.get("fp_dpr")
+    if raw_dpr not in (None, "", 0, "0", "0.0"):
+        with suppress(TypeError, ValueError):
+            dpr = float(raw_dpr)
+            if 0.5 <= dpr <= 4.0 and not any(a.startswith("--force-device-scale-factor=") for a in args):
+                args.append(f"--force-device-scale-factor={dpr:g}")
+
+    webrtc_policy = str(profile.get("fp_webrtc_policy") or "").strip().lower()
+    if webrtc_policy and webrtc_policy != "default" and webrtc_policy in VALID_WEBRTC_POLICIES:
+        if not any(a.startswith("--force-webrtc-ip-handling-policy=") for a in args):
+            args.append(f"--force-webrtc-ip-handling-policy={webrtc_policy}")
+
+    device_mode = str(profile.get("device_mode") or "desktop").strip().lower()
+    if device_mode.startswith("mobile_") and "--touch-events=enabled" not in args:
+        args.append("--touch-events=enabled")
+
+    accept_lang = str(profile.get("fp_accept_lang") or "").strip()
+    if accept_lang and not any(a.startswith("--accept-lang=") for a in args):
+        args.append(f"--accept-lang={accept_lang}")
 
 
 class CloakLegacy146Adapter:
@@ -283,9 +364,8 @@ class CloakLegacy146Adapter:
     ) -> list[str]:
         if not isinstance(seed, int) or not 10_000 <= seed <= 99_999:
             raise ValueError("Fingerprint seed không hợp lệ.")
-        quota = deterministic_storage_quota(seed)
-        persona = str((profile or {}).get("persona") or "windows").strip().lower()
-        platform_val = "macos" if persona == "macos" else "windows"
+        quota = _resolve_storage_quota(seed, profile)
+        platform_val = _resolve_platform_value(profile)
         args = [
             f"--fingerprint={seed}",
             f"--fingerprint-platform={platform_val}",
@@ -301,7 +381,7 @@ class CloakLegacy146Adapter:
         if platform_val == "windows" and device_mode == "desktop":
             args.append(f"--fingerprint-taskbar-height={_resolve_taskbar_height(profile)}")
 
-        custom_fonts = str(profile.get("fp_fonts_dir") or "").strip()
+        custom_fonts = str(profile.get("fp_fonts_dir") or profile.get("fonts_dir") or "").strip()
         if custom_fonts and Path(custom_fonts).is_dir():
             args.append(f"--fingerprint-fonts-dir={custom_fonts}")
         elif fonts_dir and fonts_dir.is_dir() and any(fonts_dir.iterdir()):
@@ -342,6 +422,7 @@ class CloakLegacy146Adapter:
         )
         if fp_brand_ver:
             args.append(f"--fingerprint-brand-version={fp_brand_ver}")
+        _append_runtime_env_args(args, profile)
         return args
 
     def build_locale_timezone_args(
@@ -433,6 +514,7 @@ class FingerprintChromiumAdapter:
 
         if profile.get("fp_noise") is False:
             args.append("--disable-spoofing=canvas,audio,clientrects,gpu")
+        _append_runtime_env_args(args, profile)
         return args
 
     def build_locale_timezone_args(

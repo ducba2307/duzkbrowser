@@ -4,7 +4,10 @@ import copy
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import suppress
 from datetime import datetime, timezone
+from pathlib import Path
+import re
 from typing import Any, Callable
+import urllib.parse
 
 from workflow_core import validate_workflow_steps
 
@@ -580,3 +583,295 @@ def run_warmup_queue(
         "stopped": bool(stop_event is not None and stop_event.is_set()),
         "results": [r for r in ordered_results if r is not None],
     }
+
+
+_RAW_COOKIE_ROBOT_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "preset-cookie-robot-vn",
+        "name": "Cookie Robot VN (Pre-Login)",
+        "description": "Nuôi cookie tự nhiên trên các trang tin tức & TMĐT Việt Nam (VnExpress, TuoiTre, Wikipedia, Tiki) trước khi đăng nhập tài khoản.",
+        "platform": "VN",
+        "builtin": True,
+        "created_at": "2026-12-25T00:00:00",
+        "steps": [
+            {"action": "goto", "url": "https://vnexpress.net"},
+            {"action": "wait_for_network_idle", "timeout_ms": 8000, "idle_ms": 400},
+            {"action": "random_scroll", "min_y": 300, "max_y": 900},
+            {"action": "random_wait", "min_seconds": 1.5, "max_seconds": 3.5},
+            {"action": "goto", "url": "https://tuoitre.vn"},
+            {"action": "wait_for_network_idle", "timeout_ms": 8000, "idle_ms": 400},
+            {"action": "random_scroll", "min_y": 300, "max_y": 800},
+            {"action": "random_wait", "min_seconds": 1.5, "max_seconds": 3.0},
+            {"action": "goto", "url": "https://vi.wikipedia.org/wiki/Trang_Ch%C3%ADnh"},
+            {"action": "random_scroll", "min_y": 250, "max_y": 650},
+            {"action": "goto", "url": "https://tiki.vn"},
+            {"action": "random_wait", "min_seconds": 2.0, "max_seconds": 4.0},
+        ],
+    },
+    {
+        "id": "preset-cookie-robot-global",
+        "name": "Cookie Robot Global (Pre-Login)",
+        "description": "Nuôi cookie quốc tế tự nhiên (Wikipedia EN, BBC, Reddit) kèm tự động bấm đồng ý cookie banner trước khi đăng nhập.",
+        "platform": "Global",
+        "builtin": True,
+        "created_at": "2026-12-25T00:00:00",
+        "steps": [
+            {"action": "goto", "url": "https://en.wikipedia.org/wiki/Main_Page"},
+            {"action": "wait_for_network_idle", "timeout_ms": 8000, "idle_ms": 400},
+            {"action": "random_scroll", "min_y": 300, "max_y": 800},
+            {"action": "goto", "url": "https://www.bbc.com"},
+            {"action": "random_wait", "min_seconds": 1.5, "max_seconds": 3.0},
+            {
+                "action": "if_exists",
+                "selector": "button:has-text('Accept'), button:has-text('I agree'), button[id*='accept' i]",
+                "steps": [
+                    {
+                        "action": "click_human",
+                        "selector": "button:has-text('Accept'), button:has-text('I agree'), button[id*='accept' i]",
+                    }
+                ],
+            },
+            {"action": "random_scroll", "min_y": 400, "max_y": 900},
+            {"action": "goto", "url": "https://www.reddit.com"},
+            {"action": "random_wait", "min_seconds": 1.5, "max_seconds": 3.5},
+        ],
+    },
+    {
+        "id": "preset-cookie-robot-shopee-creator",
+        "name": "Cookie Robot Shopee & Creator Trust",
+        "description": "Gói tạo độ tin cậy cookie cho hồ sơ Affiliate / Creator (Google News, VnExpress, Shopee, YouTube).",
+        "platform": "Shopee",
+        "builtin": True,
+        "created_at": "2026-12-25T00:00:00",
+        "steps": [
+            {"action": "goto", "url": "https://www.google.com/"},
+            {"action": "random_wait", "min_seconds": 1.2, "max_seconds": 2.5},
+            {"action": "goto", "url": "https://vnexpress.net/"},
+            {"action": "wait_for_network_idle", "timeout_ms": 8000, "idle_ms": 400},
+            {"action": "random_scroll", "min_y": 300, "max_y": 750},
+            {"action": "goto", "url": "https://shopee.vn/"},
+            {"action": "wait_for_network_idle", "timeout_ms": 8000, "idle_ms": 400},
+            {"action": "random_scroll", "min_y": 320, "max_y": 820},
+            {"action": "goto", "url": "https://www.youtube.com/"},
+            {"action": "random_wait", "min_seconds": 1.5, "max_seconds": 3.0},
+        ],
+    },
+]
+
+
+def cookie_robot_presets() -> list[dict[str, Any]]:
+    """Return validated Cookie Robot trust packs (VN, Global, Shopee-Creator)."""
+    presets = copy.deepcopy(_RAW_COOKIE_ROBOT_PRESETS)
+    for preset in presets:
+        preset["steps"] = validate_workflow_steps(preset["steps"])
+    return presets
+
+
+def _normalize_cookie_robot_urls(custom_urls: list[str] | str) -> list[str]:
+    if isinstance(custom_urls, str):
+        raw_items = re.split(r"[\r\n,]+", custom_urls)
+    elif isinstance(custom_urls, (list, tuple)):
+        raw_items = [str(item or "") for item in custom_urls]
+    else:
+        raise ValueError("custom_urls must be a list of URLs or string")
+
+    cleaned: list[str] = []
+    for raw in raw_items:
+        item = raw.strip()
+        if not item:
+            continue
+        parsed = urllib.parse.urlparse(item)
+        if parsed.scheme:
+            if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+                raise ValueError(f"Unsupported or invalid Cookie Robot URL: {item!r}")
+            cleaned.append(item)
+        else:
+            candidate = f"https://{item}"
+            parsed2 = urllib.parse.urlparse(candidate)
+            if not parsed2.netloc:
+                raise ValueError(f"Invalid Cookie Robot URL: {item!r}")
+            cleaned.append(candidate)
+    if not cleaned:
+        raise ValueError("custom_urls must contain at least one valid URL")
+    return cleaned
+
+
+def _build_custom_cookie_robot_steps(urls: list[str]) -> list[dict[str, Any]]:
+    steps: list[dict[str, Any]] = []
+    for url in urls:
+        steps.extend(
+            [
+                {"action": "goto", "url": url},
+                {"action": "wait_for_network_idle", "timeout_ms": 8000, "idle_ms": 400},
+                {"action": "random_scroll", "min_y": 280, "max_y": 820},
+                {"action": "random_wait", "min_seconds": 1.2, "max_seconds": 3.0},
+            ]
+        )
+    return validate_workflow_steps(steps)
+
+
+def run_cookie_robot_batch(
+    profiles: list[dict[str, Any]],
+    *,
+    proxy_store: Any = None,
+    preset_id: str = "",
+    custom_urls: list[str] | str | None = None,
+    max_concurrent: int = 2,
+    headless: bool = True,
+    stop_event: Any = None,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """Run Cookie Robot trust-building browsing batch across profiles with ProfileLock and bounded concurrency."""
+    import duzk_engine
+    import manager_core as core
+    import workflow_core
+
+    has_custom_urls = custom_urls is not None and (
+        bool(custom_urls.strip()) if isinstance(custom_urls, str) else True
+    )
+    if has_custom_urls:
+        urls = _normalize_cookie_robot_urls(custom_urls)  # type: ignore[arg-type]
+        chosen_id = "custom-cookie-robot"
+        chosen_name = f"Custom Cookie Robot ({len(urls)} URLs)"
+        steps = _build_custom_cookie_robot_steps(urls)
+    else:
+        presets = cookie_robot_presets()
+        pid_clean = str(preset_id or "").strip()
+        if not pid_clean:
+            chosen = presets[0]
+        else:
+            chosen = next(
+                (p for p in presets if p.get("id") == pid_clean or str(p.get("name") or "").casefold() == pid_clean.casefold()),
+                None,
+            )
+            if chosen is None:
+                chosen = next(
+                    (p for p in workflow_core.builtin_presets() if p.get("id") == pid_clean),
+                    None,
+                )
+            if chosen is None:
+                raise ValueError(f"Unknown Cookie Robot preset: {preset_id!r}")
+        chosen_id = str(chosen["id"])
+        chosen_name = str(chosen["name"])
+        steps = validate_workflow_steps(chosen["steps"])
+
+    queue = [p for p in profiles if isinstance(p, dict)]
+    if not queue:
+        return {
+            "ok": 0,
+            "failed": 0,
+            "skipped": 0,
+            "total": 0,
+            "stopped": bool(stop_event is not None and stop_event.is_set()),
+            "preset_id": chosen_id,
+            "preset_name": chosen_name,
+            "results": [],
+        }
+
+    def _run_profile(profile: dict[str, Any]) -> dict[str, Any]:
+        pid = str(profile.get("id") or "").strip()
+        if not pid:
+            return {"ok": False, "error": "Profile missing 'id'"}
+
+        try:
+            folder = core.profile_folder(pid)
+        except ValueError:
+            safe_pid = re.sub(r"[^a-zA-Z0-9._-]+", "_", pid).strip("._") or "default"
+            folder = core.PROFILE_ROOT / safe_pid
+
+        folder.mkdir(parents=True, exist_ok=True)
+        lock = core.ProfileLock(folder)
+        try:
+            lock.acquire()
+        except Exception as exc:
+            return {"ok": False, "skipped": True, "error": str(exc)}
+
+        context = None
+        try:
+            if stop_event is not None and stop_event.is_set():
+                return {"ok": False, "skipped": True, "error": "Stopped before launch"}
+
+            if profile.get("bookmarks"):
+                with suppress(Exception):
+                    core.sync_profile_bookmarks(folder, profile.get("bookmarks"))
+
+            proxy_item = core.resolve_profile_proxy(profile, proxy_store)
+            proxy = core.build_proxy(proxy_item)
+            auto_geo = bool(proxy and profile.get("auto_geo", True))
+            locale = None if auto_geo else (profile.get("locale") or "vi-VN")
+            timezone_id = None if auto_geo else (profile.get("timezone") or "Asia/Ho_Chi_Minh")
+            extension_paths = [
+                str(p)
+                for p in (profile.get("extensions") or [])
+                if str(p or "").strip() and Path(p).is_dir()
+            ]
+            seed = profile.get("fingerprint_seed")
+            if isinstance(seed, int) and 10_000 <= seed <= 99_999:
+                extra_args = list(core.secure_browser_args(seed, profile))
+                stealth_args = False
+            else:
+                extra_args = []
+                stealth_args = True
+
+            h_mode = str(profile.get("humanize_mode") or "default").strip().lower()
+            use_humanize = h_mode in ("default", "careful")
+            context = duzk_engine.launch_persistent_context(
+                folder,
+                headless=bool(headless),
+                proxy=proxy,
+                geoip=auto_geo,
+                stealth_args=stealth_args,
+                chromium_sandbox=True,
+                locale=locale,
+                timezone=timezone_id,
+                viewport=None,
+                humanize=use_humanize,
+                human_preset=h_mode if use_humanize else "default",
+                extension_paths=extension_paths or None,
+                args=extra_args,
+            )
+            pages = getattr(context, "pages", None) or []
+            page = pages[0] if pages else context.new_page()
+            wf_vars = {
+                "profile_name": str(profile.get("name") or pid),
+                "account_username": str(profile.get("account_username") or ""),
+            }
+            wf_res = workflow_core.execute_playwright_workflow(
+                page,
+                copy.deepcopy(steps),
+                stop_event=stop_event,
+                variables=wf_vars,
+            )
+            cookies_count: int | None = None
+            if hasattr(context, "cookies"):
+                with suppress(Exception):
+                    cookies_count = len(context.cookies())
+
+            return {
+                "ok": bool(wf_res.get("ok")),
+                "stopped": bool(wf_res.get("stopped")),
+                "preset_id": chosen_id,
+                "preset_name": chosen_name,
+                "completed": int(wf_res.get("completed") or 0),
+                "total": int(wf_res.get("total") or len(steps)),
+                "cookies_count": cookies_count,
+                "error": str(wf_res.get("error") or ""),
+                "workflow_result": wf_res,
+            }
+        finally:
+            if context is not None:
+                with suppress(Exception):
+                    context.close()
+            with suppress(Exception):
+                lock.release()
+
+    summary = run_warmup_queue(
+        queue,
+        _run_profile,
+        max_concurrent=max_concurrent,
+        stop_event=stop_event,
+        on_progress=on_progress,
+    )
+    summary["preset_id"] = chosen_id
+    summary["preset_name"] = chosen_name
+    return summary

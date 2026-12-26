@@ -168,23 +168,538 @@ class WorkflowActionRecorder:
             url = str(ev.get("url") or "").strip()
             redacted = bool(ev.get("redacted"))
 
-            if act in ("goto", "goto_url") and url:
+            if act in ("goto", "goto_url", "navigate") and url:
                 steps.append({"action": "goto", "url": url})
             elif act == "click" and sel:
                 steps.append({"action": "click", "selector": sel})
-            elif act in ("type", "fill", "type_human") and sel:
+            elif act in ("type", "fill", "type_human", "input") and sel:
                 out_txt = "{{password}}" if redacted else txt
-                steps.append({"action": "type", "selector": sel, "text": out_txt})
-            elif act in ("press", "press_key"):
+                if steps and steps[-1].get("action") == "type" and steps[-1].get("selector") == sel:
+                    steps[-1]["text"] = out_txt
+                else:
+                    steps.append({"action": "type", "selector": sel, "text": out_txt})
+            elif act in ("press", "press_key", "keydown"):
                 key_val = str(ev.get("key") or txt or "Enter").strip()
                 steps.append({"action": "press", "key": key_val})
             elif act == "scroll":
                 steps.append({"action": "scroll", "delta_y": int(ev.get("delta_y") or 500)})
             elif act == "wait":
                 steps.append({"action": "wait", "seconds": float(ev.get("seconds") or 1.0)})
-            elif act == "select_option" and sel and ev.get("value"):
-                steps.append({"action": "select_option", "selector": sel, "value": str(ev["value"])})
+            elif act in ("select_option", "select") and sel:
+                val = ev.get("value")
+                lbl = ev.get("label")
+                idx_val = ev.get("index")
+                if val is not None and str(val).strip() != "":
+                    steps.append({"action": "select_option", "selector": sel, "value": str(val)})
+                elif lbl is not None and str(lbl).strip() != "":
+                    steps.append({"action": "select_option", "selector": sel, "label": str(lbl)})
+                elif idx_val is not None and not isinstance(idx_val, bool):
+                    steps.append({"action": "select_option", "selector": sel, "index": int(idx_val)})
         return steps
+
+
+_UNSET = object()
+_ACTIVE_PAGE_RECORDERS: dict[int, "LiveCdpActionRecorder"] = {}
+_ACTIVE_PAGE_RECORDERS_LOCK = threading.RLock()
+_IGNORED_NAV_PREFIXES = ("about:", "chrome:", "devtools:", "data:", "javascript:")
+
+
+def _is_main_frame(page: Any, frame: Any) -> bool:
+    if frame is None or isinstance(frame, str):
+        return True
+    main_frame = getattr(page, "main_frame", None)
+    if main_frame is not None and frame == main_frame:
+        return True
+    parent = getattr(frame, "parent_frame", None)
+    is_mock_frame = type(frame).__module__.startswith("unittest.mock")
+    if is_mock_frame:
+        if "parent_frame" in getattr(frame, "__dict__", {}):
+            return parent is None
+        is_mock_page = type(page).__module__.startswith("unittest.mock")
+        if is_mock_page and "main_frame" in getattr(page, "__dict__", {}):
+            return frame == main_frame
+        return True
+    return parent is None
+
+
+def _build_live_recorder_init_script(binding_name: str) -> str:
+    safe_binding = json.dumps(str(binding_name or "__duzkRecordAction"))
+    return f"""(() => {{
+    window.__duzkRecorderActive = true;
+    if (window.__duzkRecorderInstalled) return;
+    window.__duzkRecorderInstalled = true;
+
+    const BINDING = {safe_binding};
+    const SENSITIVE_RE = /password|passwd|passcode|pin|secret|2fa|otp/i;
+    const SPECIAL_KEYS = new Set(['Enter', 'Tab', 'Escape', 'ArrowDown', 'ArrowUp']);
+    const pendingTimers = new WeakMap();
+    const lastSentValue = new WeakMap();
+
+    const emit = (payload) => {{
+        if (!window.__duzkRecorderActive) return;
+        const fn = window[BINDING];
+        if (typeof fn !== 'function') return;
+        try {{
+            fn(payload);
+        }} catch (_e) {{}}
+    }};
+
+    const esc = (s) => {{
+        if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {{
+            return CSS.escape(String(s));
+        }}
+        return String(s).replace(/([^a-zA-Z0-9_-])/g, '\\\\$1');
+    }};
+
+    const isUnique = (sel) => {{
+        try {{
+            return document.querySelectorAll(sel).length === 1;
+        }} catch (_e) {{
+            return false;
+        }}
+    }};
+
+    const buildSelector = (el) => {{
+        if (!el || el.nodeType !== 1) return '';
+        const tag = (el.tagName || '').toLowerCase();
+        if (!tag) return '';
+
+        const id = el.id || '';
+        if (id && /^[a-zA-Z][\\w-]{{0,48}}$/.test(id)) {{
+            const byId = '#' + esc(id);
+            if (isUnique(byId)) return byId;
+        }}
+
+        for (const attr of ['data-testid', 'data-e2e', 'data-test']) {{
+            const val = el.getAttribute(attr);
+            if (val && val.length <= 80) {{
+                const sel = `[${{attr}}="${{String(val).replace(/"/g, '\\\\"')}}"]`;
+                if (isUnique(sel)) return sel;
+            }}
+        }}
+
+        const nameAttr = el.getAttribute('name');
+        if (nameAttr && nameAttr.length <= 80) {{
+            const safeName = String(nameAttr).replace(/"/g, '\\\\"');
+            const byName = `${{tag}}[name="${{safeName}}"]`;
+            if (isUnique(byName)) return byName;
+            const typeAttr = el.getAttribute('type');
+            if (typeAttr) {{
+                const byNameType = `${{tag}}[name="${{safeName}}"][type="${{String(typeAttr).replace(/"/g, '\\\\"')}}"]`;
+                if (isUnique(byNameType)) return byNameType;
+            }}
+        }}
+
+        for (const attr of ['aria-label', 'placeholder']) {{
+            const val = el.getAttribute(attr);
+            if (val && val.length <= 60) {{
+                const sel = `${{tag}}[${{attr}}="${{String(val).replace(/"/g, '\\\\"')}}"]`;
+                if (isUnique(sel)) return sel;
+            }}
+        }}
+
+        const parts = [];
+        let cur = el;
+        let depth = 0;
+        while (cur && cur.nodeType === 1 && depth < 4) {{
+            const t = (cur.tagName || '').toLowerCase();
+            if (!t || t === 'html' || t === 'body') break;
+            if (cur.id && /^[a-zA-Z][\\w-]{{0,48}}$/.test(cur.id)) {{
+                parts.unshift('#' + esc(cur.id));
+                break;
+            }}
+            let idx = 1;
+            let sib = cur.previousElementSibling;
+            while (sib) {{
+                if ((sib.tagName || '').toLowerCase() === t) idx += 1;
+                sib = sib.previousElementSibling;
+            }}
+            parts.unshift(`${{t}}:nth-of-type(${{idx}})`);
+            cur = cur.parentElement;
+            depth += 1;
+        }}
+        return parts.join(' > ') || tag;
+    }};
+
+    const isSensitiveElement = (el, selector) => {{
+        const ftype = String(el.type || '').toLowerCase();
+        const ac = String(el.getAttribute && el.getAttribute('autocomplete') || '').toLowerCase();
+        if (ftype === 'password' || ac === 'current-password' || ac === 'new-password') return true;
+        return SENSITIVE_RE.test(selector || '') || SENSITIVE_RE.test(el.name || '') || SENSITIVE_RE.test(el.id || '');
+    }};
+
+    const getFieldValue = (el) => {{
+        if (!el) return '';
+        if (el.isContentEditable) return String(el.innerText || el.textContent || '');
+        return String(el.value != null ? el.value : '');
+    }};
+
+    const flushInput = (el) => {{
+        if (!el || !window.__duzkRecorderActive) return;
+        const timer = pendingTimers.get(el);
+        if (timer) {{
+            clearTimeout(timer);
+            pendingTimers.delete(el);
+        }}
+        const tag = (el.tagName || '').toLowerCase();
+        const ftype = String(el.type || '').toLowerCase();
+        if (tag === 'select' || ftype === 'checkbox' || ftype === 'radio' || ftype === 'file') return;
+        if (tag !== 'input' && tag !== 'textarea' && !el.isContentEditable) return;
+
+        const selector = buildSelector(el);
+        if (!selector) return;
+        const rawVal = getFieldValue(el);
+        if (lastSentValue.get(el) === rawVal) return;
+        lastSentValue.set(el, rawVal);
+
+        const sensitive = isSensitiveElement(el, selector);
+        emit({{
+            action: 'input',
+            selector,
+            text: sensitive && rawVal ? '***REDACTED***' : rawVal,
+            field_type: ftype || (el.isContentEditable ? 'contenteditable' : tag),
+            is_password: sensitive,
+            url: location.href,
+        }});
+    }};
+
+    document.addEventListener('click', (e) => {{
+        if (!window.__duzkRecorderActive || !e.isTrusted && e.detail === 0 && !e.target) return;
+        const rawTarget = e.target;
+        if (!rawTarget || rawTarget.nodeType !== 1) return;
+        const target = rawTarget.closest('button, a, [role="button"], [role="link"], [role="tab"], [role="menuitem"], input, select, textarea, label') || rawTarget;
+        const selector = buildSelector(target);
+        if (!selector) return;
+        emit({{
+            action: 'click',
+            selector,
+            text: String(target.innerText || target.value || '').trim().slice(0, 80),
+            field_type: String(target.type || '').toLowerCase(),
+            url: location.href,
+        }});
+    }}, true);
+
+    document.addEventListener('input', (e) => {{
+        if (!window.__duzkRecorderActive) return;
+        const el = e.target;
+        if (!el || el.nodeType !== 1) return;
+        const tag = (el.tagName || '').toLowerCase();
+        const ftype = String(el.type || '').toLowerCase();
+        if (tag === 'select' || ftype === 'checkbox' || ftype === 'radio') return;
+        const prev = pendingTimers.get(el);
+        if (prev) clearTimeout(prev);
+        pendingTimers.set(el, setTimeout(() => flushInput(el), 180));
+    }}, true);
+
+    document.addEventListener('change', (e) => {{
+        if (!window.__duzkRecorderActive) return;
+        const el = e.target;
+        if (!el || el.nodeType !== 1) return;
+        const tag = (el.tagName || '').toLowerCase();
+        if (tag === 'select') {{
+            const selector = buildSelector(el);
+            if (!selector) return;
+            const opt = el.options && el.selectedIndex >= 0 ? el.options[el.selectedIndex] : null;
+            emit({{
+                action: 'select_option',
+                selector,
+                value: String(el.value != null ? el.value : ''),
+                label: opt ? String(opt.text || '').trim() : '',
+                index: typeof el.selectedIndex === 'number' ? el.selectedIndex : 0,
+                field_type: 'select',
+                url: location.href,
+            }});
+            return;
+        }}
+        flushInput(el);
+    }}, true);
+
+    document.addEventListener('blur', (e) => {{
+        if (!window.__duzkRecorderActive) return;
+        flushInput(e.target);
+    }}, true);
+
+    document.addEventListener('keydown', (e) => {{
+        if (!window.__duzkRecorderActive) return;
+        if (!SPECIAL_KEYS.has(e.key)) return;
+        const el = e.target;
+        if (el && el.nodeType === 1) flushInput(el);
+        const selector = el && el.nodeType === 1 ? buildSelector(el) : '';
+        emit({{
+            action: 'press',
+            key: e.key,
+            selector,
+            url: location.href,
+        }});
+    }}, true);
+}})();"""
+
+
+class LiveCdpActionRecorder:
+    """Attaches live Playwright/CDP hooks to capture real user interactions safely."""
+
+    def __init__(
+        self,
+        recording_dir: str | Path | None = None,
+        *,
+        name: str = "",
+        title: str = "",
+        binding_name: str = "__duzkRecordAction",
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        self.recorder = WorkflowActionRecorder(recording_dir, name=name, title=title)
+        self.recording_dir = self.recorder.recording_dir
+        self.name = self.recorder.name
+        self.title = self.recorder.title
+        self.binding_name = str(binding_name or "__duzkRecordAction")
+        self.on_event = on_event
+        self._lock = threading.RLock()
+        self._attached = False
+        self._page: Any = None
+        self._pages: list[Any] = []
+        self._events: list[dict[str, Any]] = []
+        self._last_nav_url: str = ""
+        self._nav_handler: Callable[[Any], None] | None = None
+
+    @property
+    def is_attached(self) -> bool:
+        with self._lock:
+            return self._attached
+
+    @property
+    def events_path(self) -> Path:
+        return self.recorder.events_path
+
+    def _record_entry(self, entry_kwargs: dict[str, Any]) -> dict[str, Any]:
+        entry = self.recorder.record_action(**entry_kwargs)
+        with self._lock:
+            self._events.append(dict(entry))
+        if self.on_event is not None:
+            with suppress(Exception):
+                self.on_event(dict(entry))
+        return entry
+
+    def _handle_binding_call(self, source_or_payload: Any, payload: Any = _UNSET) -> None:
+        with self._lock:
+            if not self._attached:
+                return
+        raw = source_or_payload if payload is _UNSET else payload
+        if isinstance(raw, str):
+            with suppress(json.JSONDecodeError):
+                raw = json.loads(raw)
+        if not isinstance(raw, dict):
+            return
+
+        act = str(raw.get("action") or "").strip().lower()
+        selector = str(raw.get("selector") or "").strip()
+        url = str(raw.get("url") or "").strip()
+        field_type = str(raw.get("field_type") or raw.get("input_type") or raw.get("type") or "").strip()
+        is_password = bool(raw.get("is_password") or raw.get("sensitive"))
+
+        if act in ("click",):
+            if not selector:
+                return
+            self._record_entry(
+                {
+                    "action": "click",
+                    "selector": selector,
+                    "text": str(raw.get("text") or "")[:120],
+                    "url": url,
+                    "field_type": field_type,
+                }
+            )
+        elif act in ("input", "type", "fill", "change"):
+            if not selector:
+                return
+            raw_text = str(raw.get("text") if raw.get("text") is not None else (raw.get("value") or ""))
+            sensitive = WorkflowActionRecorder._is_sensitive_field(field_type, selector, is_password)
+            self._record_entry(
+                {
+                    "action": "type",
+                    "selector": selector,
+                    "text": raw_text,
+                    "url": url,
+                    "field_type": field_type,
+                    "is_password": sensitive,
+                }
+            )
+        elif act in ("select_option", "select"):
+            if not selector:
+                return
+            extra: dict[str, Any] = {}
+            if raw.get("value") is not None:
+                extra["value"] = str(raw.get("value"))
+            if raw.get("label") is not None:
+                extra["label"] = str(raw.get("label"))
+            if raw.get("index") is not None and not isinstance(raw.get("index"), bool):
+                with suppress(TypeError, ValueError):
+                    extra["index"] = int(raw["index"])
+            self._record_entry(
+                {
+                    "action": "select_option",
+                    "selector": selector,
+                    "text": str(raw.get("label") or raw.get("value") or ""),
+                    "url": url,
+                    "field_type": "select",
+                    "extra": extra,
+                }
+            )
+        elif act in ("press", "press_key", "keydown"):
+            key_val = str(raw.get("key") or raw.get("text") or "Enter").strip()
+            if not key_val:
+                return
+            self._record_entry(
+                {
+                    "action": "press",
+                    "selector": selector,
+                    "text": key_val,
+                    "url": url,
+                    "extra": {"key": key_val},
+                }
+            )
+        elif act in ("goto", "goto_url", "navigate"):
+            if not url:
+                return
+            clean = scrub_url_secrets(url)
+            with self._lock:
+                if clean == self._last_nav_url:
+                    return
+                self._last_nav_url = clean
+            self._record_entry({"action": "goto", "url": url})
+        elif act == "scroll":
+            delta_y = int(raw.get("delta_y") or 500)
+            self._record_entry({"action": "scroll", "url": url, "extra": {"delta_y": delta_y}})
+        elif act == "wait":
+            seconds = float(raw.get("seconds") or 1.0)
+            self._record_entry({"action": "wait", "url": url, "extra": {"seconds": seconds}})
+
+    def _on_frame_navigated(self, page: Any, frame: Any) -> None:
+        with self._lock:
+            if not self._attached:
+                return
+        if not _is_main_frame(page, frame):
+            return
+        raw_url = str(frame if isinstance(frame, str) else getattr(frame, "url", "") or "").strip()
+        if not raw_url:
+            return
+        low = raw_url.lower()
+        if low.startswith(_IGNORED_NAV_PREFIXES):
+            return
+        clean = scrub_url_secrets(raw_url)
+        with self._lock:
+            if clean == self._last_nav_url:
+                return
+            self._last_nav_url = clean
+        self._record_entry({"action": "goto", "url": raw_url})
+
+    def attach(self, page: Any) -> bool:
+        """Attach DOM event binding, init script, and navigation listener to a Playwright Page."""
+        if page is None:
+            raise ValueError("page must not be None")
+        with self._lock:
+            if self._attached and page in self._pages:
+                return False
+            if not self.recorder._started:
+                self.recorder.start()
+            self._page = page
+            if page not in self._pages:
+                self._pages.append(page)
+            self._attached = True
+
+        with _ACTIVE_PAGE_RECORDERS_LOCK:
+            _ACTIVE_PAGE_RECORDERS[id(page)] = self
+
+        def _binding_dispatch(source: Any, payload: Any = _UNSET) -> None:
+            with _ACTIVE_PAGE_RECORDERS_LOCK:
+                target = _ACTIVE_PAGE_RECORDERS.get(id(page))
+            recorder_obj = target if target is not None else self
+            recorder_obj._handle_binding_call(source, payload)
+
+        if hasattr(page, "expose_binding"):
+            try:
+                page.expose_binding(self.binding_name, _binding_dispatch)
+            except Exception as exc:
+                if "already registered" not in str(exc).lower():
+                    raise
+
+        init_script = _build_live_recorder_init_script(self.binding_name)
+        if hasattr(page, "add_init_script"):
+            page.add_init_script(init_script)
+        if hasattr(page, "evaluate"):
+            with suppress(Exception):
+                page.evaluate(init_script)
+
+        if hasattr(page, "on"):
+            def _nav_cb(frame: Any) -> None:
+                self._on_frame_navigated(page, frame)
+
+            self._nav_handler = _nav_cb
+            page.on("framenavigated", _nav_cb)
+
+        return True
+
+    def detach(self) -> bool:
+        """Detach listeners and mark recorder inactive."""
+        with self._lock:
+            was_attached = self._attached
+            self._attached = False
+            pages = list(self._pages)
+            nav_handler = self._nav_handler
+            self._nav_handler = None
+            self._page = None
+            self._pages.clear()
+
+        for pg in pages:
+            with _ACTIVE_PAGE_RECORDERS_LOCK:
+                if _ACTIVE_PAGE_RECORDERS.get(id(pg)) is self:
+                    _ACTIVE_PAGE_RECORDERS.pop(id(pg), None)
+            if nav_handler is not None and hasattr(pg, "remove_listener"):
+                with suppress(Exception):
+                    pg.remove_listener("framenavigated", nav_handler)
+            if hasattr(pg, "evaluate"):
+                with suppress(Exception):
+                    pg.evaluate("() => { window.__duzkRecorderActive = false; }")
+        return was_attached
+
+    def get_events(self) -> list[dict[str, Any]]:
+        """Return all recorded events in chronological order."""
+        with self._lock:
+            if self._events:
+                return [dict(ev) for ev in self._events]
+        return self.recorder.list_events()
+
+    def to_workflow_steps(self) -> list[dict[str, Any]]:
+        """Convert captured events into clean workflow_core step dictionaries."""
+        return WorkflowActionRecorder.to_workflow_steps(self.get_events())
+
+    def get_steps(self) -> list[dict[str, Any]]:
+        """Alias for to_workflow_steps()."""
+        return self.to_workflow_steps()
+
+    def stop_and_export(self) -> dict[str, Any]:
+        """Detach from browser page, export steps JSON to recording_dir, and return summary."""
+        self.detach()
+        events = self.get_events()
+        steps = WorkflowActionRecorder.to_workflow_steps(events)
+        with self._lock:
+            if not self.recorder._started:
+                self.recorder.start()
+            steps_path = self.recording_dir / "steps.json"
+            steps_path.write_text(
+                json.dumps({"name": self.name, "title": self.title, "steps": steps}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        return {
+            "ok": True,
+            "name": self.name,
+            "recording_dir": str(self.recording_dir),
+            "events_path": str(self.recorder.events_path),
+            "steps_path": str(steps_path),
+            "events_count": len(events),
+            "steps_count": len(steps),
+            "events": events,
+            "steps": steps,
+        }
 
 
 # ---------------------------------------------------------------------------

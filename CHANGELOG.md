@@ -1,5 +1,12 @@
 # Changelog
 
+## 7.0.0 — 2026-12-26
+
+- **Tách lõi độc lập `duzk_engine` (Keyless)**: Loại bỏ hoàn toàn phụ thuộc runtime/key bên thứ 3; hỗ trợ chuyển đổi đa engine (`CloakLegacy146Adapter` và `FingerprintChromiumAdapter` tải GitHub release kèm kiểm tra SHA-256 & Zip-Slip), chuẩn hóa humanize nội bộ (`duzk_engine/human/`), fail-closed proxy/GeoIP và khóa phiên riêng.
+- **Đa dạng hóa vân tay & thông số mở rộng (`fingerprint_pool.py`)**: Mở rộng từ 12 lên **38 cấu hình thiết bị thực tế** (Windows 10/11, macOS Apple Silicon, Linux Mesa/NVIDIA, iOS, Android), thêm Matrix Synthesizer chống trùng lặp hàng loạt (`diversify_profiles`), `16` mức Storage Quota (`--fingerprint-storage-quota`), Taskbar Height, DPR (`--force-device-scale-factor`), Dark/Light (`--force-dark-mode`), WebRTC Policy (`--force-webrtc-ip-handling-policy`), `--accept-lang`, `--fingerprint-fonts-dir` và giao diện chỉnh sửa + Inspector mở rộng.
+- **Nâng cấp AI Agent MCP 2026 (**53 tools**) & REST API v2**: Streamable HTTP `/mcp`, MCP Resources/Prompts, ARIA `[eN]` snapshot diff & highlight, Live CDP Action Recorder (`browser_record_actions`), Cookie Robot, Scheduler tổng quát (`automation_scheduler.py`), Sticky Proxy builder, `yt-dlp` media intake, Affiliate Clipper PIN pairing và 1-click cài đặt MCP cho Antigravity/Cursor/Claude (`mcp_config_writer.py`).
+- **Đóng gói sạch dữ liệu**: Bổ sung `requirements.txt`, `build_app.ps1` (xuất `DuzkBrowserManager-7.0.0-win64-portable.zip` không chứa `data/`) và mở rộng `.gitignore`.
+
 ## 6.2.0 — 2026-12-24
 
 - **An toàn Proxy MCP Standalone**: `StandaloneBrowserManager` hỗ trợ đầy đủ cả proxy không xác thực (`--proxy-server`) và proxy có user/pass (`launch_persistent_context` trên worker thread riêng), đồng thời chặn **fail-closed** nếu `proxy_id`/`proxy_server` thiếu hoặc không hợp lệ (không lộ IP thật).

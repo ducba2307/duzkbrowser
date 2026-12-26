@@ -14,14 +14,17 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+import copy
 import csv
 from datetime import datetime, timedelta
 import hashlib
+import inspect
 import json
 import math
 import os
 from pathlib import Path
 import random
+import re
 import tempfile
 import threading
 import time
@@ -1359,3 +1362,498 @@ def run_campaign_tasks(
         "skipped_duplicates": skipped_duplicates,
         "results": [r for r in results if r is not None],
     }
+
+
+# ---------------------------------------------------------------------------
+# 7. Generic Automation Schedule Target Dispatcher
+# ---------------------------------------------------------------------------
+
+def _invoke_with_accepted_kwargs(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Call *fn* with *args* and only the keyword arguments accepted by its signature."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return fn(*args, **kwargs)
+    accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    if accepts_var_kw:
+        return fn(*args, **kwargs)
+    accepted = {k: v for k, v in kwargs.items() if k in sig.parameters}
+    return fn(*args, **accepted)
+
+
+def _first_positional_param_name(fn: Callable[..., Any]) -> str:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return ""
+    for param in sig.parameters.values():
+        if param.kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        ):
+            return param.name
+        if param.kind == inspect.Parameter.VAR_POSITIONAL:
+            return ""
+    return ""
+
+
+def _summarize_batch_result(label: str, raw: Any) -> tuple[bool, str, dict[str, Any]]:
+    if not isinstance(raw, dict):
+        ok_flag = bool(raw)
+        return ok_flag, f"{label}: {'OK' if ok_flag else 'failed'}", {"ok": ok_flag, "raw": raw}
+
+    if "failed_count" in raw:
+        ok_n = int(raw.get("ok_count") or 0)
+        failed_n = int(raw.get("failed_count") or 0)
+        total_n = int(raw.get("total") or (ok_n + failed_n))
+        is_ok = bool(raw.get("ok", True)) and failed_n == 0
+        return is_ok, f"{label}: {ok_n}/{total_n} OK, failed={failed_n}", raw
+
+    if "failed" in raw and isinstance(raw.get("failed"), int) and not isinstance(raw.get("failed"), bool):
+        failed_n = int(raw.get("failed") or 0)
+        total_n = int(raw.get("total") or 0)
+        ok_raw = raw.get("ok")
+        ok_n = int(raw.get("succeeded") or 0) if isinstance(ok_raw, bool) else int(ok_raw or 0)
+        if total_n == 0:
+            is_ok = bool(ok_raw) if isinstance(ok_raw, bool) else True
+        else:
+            is_ok = failed_n == 0 and (ok_n > 0 or int(raw.get("skipped") or 0) == total_n)
+        return is_ok, f"{label}: {ok_n}/{total_n} OK, failed={failed_n}", raw
+
+    is_ok = bool(raw.get("ok", True))
+    err = str(raw.get("error") or "")
+    msg = f"{label}: {'OK' if is_ok else err or 'failed'}"
+    return is_ok, msg, raw
+
+
+def _run_default_workflow_batch(
+    profiles: list[dict[str, Any]],
+    steps: list[dict[str, Any]],
+    *,
+    proxy_store: Any = None,
+    variables: dict[str, Any] | None = None,
+    variables_rows: list[dict[str, Any]] | None = None,
+    max_concurrent: int = 2,
+    headless: bool = True,
+    stop_event: Any = None,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    import duzk_engine
+    import warmup_presets
+    import workflow_core
+
+    validated_steps = workflow_core.validate_workflow_steps(steps)
+    indexed_profiles = [(idx, p) for idx, p in enumerate(profiles) if isinstance(p, dict)]
+    if not indexed_profiles:
+        return {"ok": 0, "failed": 0, "skipped": 0, "total": 0, "stopped": False, "results": []}
+
+    index_map = {str(p.get("id") or f"idx-{idx}"): idx for idx, p in indexed_profiles}
+
+    def _run_one(profile: dict[str, Any]) -> dict[str, Any]:
+        pid = str(profile.get("id") or "").strip()
+        if not pid:
+            return {"ok": False, "error": "Profile missing 'id'"}
+
+        try:
+            folder = core.profile_folder(pid)
+        except ValueError:
+            safe_pid = re.sub(r"[^a-zA-Z0-9._-]+", "_", pid).strip("._") or "default"
+            folder = core.PROFILE_ROOT / safe_pid
+
+        folder.mkdir(parents=True, exist_ok=True)
+        lock = core.ProfileLock(folder)
+        try:
+            lock.acquire()
+        except Exception as exc:
+            return {"ok": False, "skipped": True, "error": str(exc)}
+
+        context = None
+        try:
+            if stop_event is not None and stop_event.is_set():
+                return {"ok": False, "skipped": True, "error": "Stopped before launch"}
+
+            proxy_item = core.resolve_profile_proxy(profile, proxy_store)
+            proxy = core.build_proxy(proxy_item)
+            auto_geo = bool(proxy and profile.get("auto_geo", True))
+            locale = None if auto_geo else (profile.get("locale") or "vi-VN")
+            timezone_id = None if auto_geo else (profile.get("timezone") or "Asia/Ho_Chi_Minh")
+            extension_paths = [
+                str(p)
+                for p in (profile.get("extensions") or [])
+                if str(p or "").strip() and Path(p).is_dir()
+            ]
+            seed = profile.get("fingerprint_seed")
+            if isinstance(seed, int) and 10_000 <= seed <= 99_999:
+                extra_args = list(core.secure_browser_args(seed, profile))
+                stealth_args = False
+            else:
+                extra_args = []
+                stealth_args = True
+
+            h_mode = str(profile.get("humanize_mode") or "default").strip().lower()
+            use_humanize = h_mode in ("default", "careful")
+            context = duzk_engine.launch_persistent_context(
+                folder,
+                headless=bool(headless),
+                proxy=proxy,
+                geoip=auto_geo,
+                stealth_args=stealth_args,
+                chromium_sandbox=True,
+                locale=locale,
+                timezone=timezone_id,
+                viewport=None,
+                humanize=use_humanize,
+                human_preset=h_mode if use_humanize else "default",
+                extension_paths=extension_paths or None,
+                args=extra_args,
+            )
+            pages = getattr(context, "pages", None) or []
+            page = pages[0] if pages else context.new_page()
+
+            idx = index_map.get(pid, 0)
+            row_vars = dict(variables or {})
+            if variables_rows:
+                row_vars.update(variables_rows[idx % len(variables_rows)])
+            row_vars.setdefault("profile_name", str(profile.get("name") or pid))
+            row_vars.setdefault("account_username", str(profile.get("account_username") or ""))
+
+            wf_res = workflow_core.execute_playwright_workflow(
+                page,
+                copy.deepcopy(validated_steps),
+                stop_event=stop_event,
+                variables=row_vars,
+            )
+            return {
+                "ok": bool(wf_res.get("ok")),
+                "stopped": bool(wf_res.get("stopped")),
+                "completed": int(wf_res.get("completed") or 0),
+                "total": int(wf_res.get("total") or len(validated_steps)),
+                "error": str(wf_res.get("error") or ""),
+                "workflow_result": wf_res,
+            }
+        finally:
+            if context is not None:
+                with suppress(Exception):
+                    context.close()
+            with suppress(Exception):
+                lock.release()
+
+    return warmup_presets.run_warmup_queue(
+        [p for _, p in indexed_profiles],
+        _run_one,
+        max_concurrent=max_concurrent,
+        stop_event=stop_event,
+        on_progress=on_progress,
+    )
+
+
+def run_scheduled_target(
+    schedule: dict[str, Any],
+    *,
+    store: core.ProfileStore,
+    proxy_store: core.ProxyStore | None = None,
+    ledger: CampaignLedger | None = None,
+    runner_fn: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    workflow_runner_fn: Callable[..., Any] | None = None,
+    analytics_fn: Callable[..., Any] | None = None,
+    cookie_robot_fn: Callable[..., Any] | None = None,
+    campaign_store: CampaignStore | None = None,
+    workflow_store: Any = None,
+    stop_event: threading.Event | None = None,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """Dispatch a due automation schedule to workflow, campaign, cookie_robot, or analytics_collect."""
+    import warmup_presets
+    import workflow_core
+
+    if not isinstance(schedule, dict):
+        raise ValueError("schedule must be a dictionary")
+
+    target_type = str(schedule.get("target_type") or "").strip().lower()
+    target_id = str(schedule.get("target_id") or "").strip()
+    params = dict(schedule.get("params") or {})
+    max_concurrent = max(1, min(4, int(params.get("max_concurrent") or 2)))
+    headless = bool(params.get("headless", True))
+
+    all_profiles = list(getattr(store, "profiles", []) or [])
+    raw_pids = [str(pid).strip() for pid in (schedule.get("profile_ids") or []) if str(pid).strip()]
+    if raw_pids:
+        pid_set = set(raw_pids)
+        target_profiles = [p for p in all_profiles if str(p.get("id") or "") in pid_set]
+    else:
+        target_profiles = all_profiles
+
+    if target_type == "workflow":
+        raw_steps = params.get("steps")
+        wf_name = str(schedule.get("name") or target_id or "Workflow")
+        if isinstance(raw_steps, list) and raw_steps:
+            steps = workflow_core.validate_workflow_steps(raw_steps)
+        else:
+            eff_wf_store = workflow_store or workflow_core.WorkflowStore(core.DATA_ROOT / "workflows.json")
+            resolved = workflow_core.resolve_workflow_or_preset(target_id, workflow_store=eff_wf_store)
+            if resolved is None:
+                err = f"Workflow or preset not found: {target_id!r}"
+                return {"ok": False, "target_type": target_type, "target_id": target_id, "summary": err, "error": err}
+            wf_name = str(resolved.get("name") or wf_name)
+            steps = workflow_core.validate_workflow_steps(resolved.get("steps") or [])
+
+        variables = params.get("variables") if isinstance(params.get("variables"), dict) else None
+        variables_rows = params.get("variables_rows") if isinstance(params.get("variables_rows"), list) else None
+
+        if workflow_runner_fn is not None:
+            first_param = _first_positional_param_name(workflow_runner_fn)
+            if first_param in ("profile", "profile_id"):
+                def _per_profile_wf(prof: dict[str, Any]) -> Any:
+                    arg0: Any = str(prof.get("id") or "") if first_param == "profile_id" else prof
+                    return _invoke_with_accepted_kwargs(
+                        workflow_runner_fn,
+                        arg0,
+                        copy.deepcopy(steps),
+                        schedule=schedule,
+                        params=params,
+                        proxy_store=proxy_store,
+                        variables=variables,
+                        headless=headless,
+                        stop_event=stop_event,
+                    )
+
+                raw_res = warmup_presets.run_warmup_queue(
+                    target_profiles,
+                    _per_profile_wf,
+                    max_concurrent=max_concurrent,
+                    stop_event=stop_event,
+                    on_progress=on_progress,
+                )
+            else:
+                raw_res = _invoke_with_accepted_kwargs(
+                    workflow_runner_fn,
+                    target_profiles,
+                    copy.deepcopy(steps),
+                    schedule=schedule,
+                    params=params,
+                    proxy_store=proxy_store,
+                    variables=variables,
+                    variables_rows=variables_rows,
+                    max_concurrent=max_concurrent,
+                    headless=headless,
+                    stop_event=stop_event,
+                    on_progress=on_progress,
+                )
+        else:
+            raw_res = _run_default_workflow_batch(
+                target_profiles,
+                steps,
+                proxy_store=proxy_store,
+                variables=variables,
+                variables_rows=variables_rows,
+                max_concurrent=max_concurrent,
+                headless=headless,
+                stop_event=stop_event,
+                on_progress=on_progress,
+            )
+
+        ok_flag, summary, norm_res = _summarize_batch_result(f"Workflow {wf_name}", raw_res)
+        return {
+            "ok": ok_flag,
+            "target_type": target_type,
+            "target_id": target_id,
+            "summary": summary,
+            "result": norm_res,
+        }
+
+    if target_type == "campaign":
+        campaign = params.get("campaign") if isinstance(params.get("campaign"), dict) else None
+        if campaign is None:
+            eff_cstore = campaign_store or CampaignStore(core.DATA_ROOT / "campaigns.json")
+            campaign = eff_cstore.get(target_id)
+        if campaign is None:
+            err = f"Campaign not found: {target_id!r}"
+            return {"ok": False, "target_type": target_type, "target_id": target_id, "summary": err, "error": err}
+
+        eff_campaign = copy.deepcopy(campaign)
+        if raw_pids:
+            eff_campaign["profile_ids"] = raw_pids
+        eff_ledger = ledger or CampaignLedger(core.DATA_ROOT / "campaign_history.jsonl")
+
+        eff_runner = runner_fn
+        if eff_runner is None:
+            debug_ports = params.get("debug_ports") if isinstance(params.get("debug_ports"), dict) else {}
+            ws_endpoints = params.get("ws_endpoints") if isinstance(params.get("ws_endpoints"), dict) else {}
+            auto_submit = bool(params.get("auto_submit", False))
+
+            def _default_campaign_runner(task: dict[str, Any]) -> dict[str, Any]:
+                pid = str(task.get("profile_id") or "")
+                port = debug_ports.get(pid)
+                ws = ws_endpoints.get(pid)
+                if not port and not ws:
+                    return {
+                        "ok": False,
+                        "error": f"Thiếu runner_fn hoặc debug_port/ws_endpoint cho hồ sơ {pid}",
+                    }
+                return execute_seeding_task_cdp(
+                    task=task,
+                    debug_port=int(port) if port else None,
+                    ws_endpoint=str(ws) if ws else None,
+                    auto_submit=auto_submit,
+                )
+
+            eff_runner = _default_campaign_runner
+
+        raw_res = run_campaign_tasks(
+            eff_campaign,
+            all_profiles,
+            ledger=eff_ledger,
+            runner_fn=eff_runner,
+            max_concurrent=max_concurrent,
+            stop_event=stop_event,
+            on_progress=on_progress,
+        )
+        cname = str(eff_campaign.get("name") or target_id or "Campaign")
+        ok_flag, summary, norm_res = _summarize_batch_result(f"Campaign {cname}", raw_res)
+        return {
+            "ok": ok_flag,
+            "target_type": target_type,
+            "target_id": target_id,
+            "summary": summary,
+            "result": norm_res,
+        }
+
+    if target_type == "cookie_robot":
+        preset_id = target_id or str(params.get("preset_id") or "")
+        custom_urls = params.get("custom_urls")
+        target_fn = cookie_robot_fn if cookie_robot_fn is not None else warmup_presets.run_cookie_robot_batch
+        raw_res = _invoke_with_accepted_kwargs(
+            target_fn,
+            target_profiles,
+            proxy_store=proxy_store,
+            preset_id=preset_id,
+            custom_urls=custom_urls,
+            max_concurrent=max_concurrent,
+            headless=headless,
+            stop_event=stop_event,
+            on_progress=on_progress,
+        )
+        ok_flag, summary, norm_res = _summarize_batch_result(
+            f"Cookie Robot ({preset_id or 'default'})", raw_res
+        )
+        return {
+            "ok": ok_flag,
+            "target_type": target_type,
+            "target_id": preset_id,
+            "summary": summary,
+            "result": norm_res,
+        }
+
+    if target_type == "analytics_collect":
+        platform = str(params.get("platform") or target_id or "").strip()
+        if analytics_fn is not None:
+            first_param = _first_positional_param_name(analytics_fn)
+            if first_param in ("profile", "profile_id"):
+                def _per_profile_analytics(prof: dict[str, Any]) -> Any:
+                    arg0: Any = str(prof.get("id") or "") if first_param == "profile_id" else prof
+                    return _invoke_with_accepted_kwargs(
+                        analytics_fn,
+                        arg0,
+                        platform=platform or str(prof.get("platform") or ""),
+                        schedule=schedule,
+                        params=params,
+                        store=store,
+                        proxy_store=proxy_store,
+                    )
+
+                raw_res = warmup_presets.run_warmup_queue(
+                    target_profiles,
+                    _per_profile_analytics,
+                    max_concurrent=max_concurrent,
+                    stop_event=stop_event,
+                    on_progress=on_progress,
+                )
+            else:
+                raw_res = _invoke_with_accepted_kwargs(
+                    analytics_fn,
+                    target_profiles,
+                    platform=platform,
+                    schedule=schedule,
+                    params=params,
+                    store=store,
+                    proxy_store=proxy_store,
+                    max_concurrent=max_concurrent,
+                    stop_event=stop_event,
+                    on_progress=on_progress,
+                )
+            ok_flag, summary, norm_res = _summarize_batch_result(
+                f"Analytics ({platform or 'all'})", raw_res
+            )
+            return {
+                "ok": ok_flag,
+                "target_type": target_type,
+                "target_id": platform,
+                "summary": summary,
+                "result": norm_res,
+            }
+
+        import analytics_core
+
+        debug_ports = params.get("debug_ports") if isinstance(params.get("debug_ports"), dict) else {}
+        ws_endpoints = params.get("ws_endpoints") if isinstance(params.get("ws_endpoints"), dict) else {}
+        if not debug_ports and not ws_endpoints:
+            err = "Thiếu analytics_fn hoặc debug_ports/ws_endpoints để thu thập KPI kênh."
+            return {
+                "ok": False,
+                "target_type": target_type,
+                "target_id": platform,
+                "summary": err,
+                "error": err,
+            }
+
+        metrics_store = analytics_core.ChannelMetricsStore(
+            params["metrics_path"] if params.get("metrics_path") else (core.DATA_ROOT / "channel_metrics.json")
+        )
+
+        def _collect_one(prof: dict[str, Any]) -> dict[str, Any]:
+            pid = str(prof.get("id") or "")
+            port = debug_ports.get(pid)
+            ws = ws_endpoints.get(pid)
+            if not port and not ws:
+                return {"ok": False, "skipped": True, "error": f"No active CDP endpoint for {pid}"}
+            plat = platform or str(prof.get("platform") or "TikTok")
+            collected = analytics_core.collect_channel_metrics_via_cdp(
+                profile=prof,
+                platform=plat,
+                debug_port=int(port) if port else None,
+                ws_endpoint=str(ws) if ws else None,
+            )
+            saved = metrics_store.record_snapshot(
+                profile_id=str(collected.get("profile_id") or pid),
+                profile_name=str(collected.get("profile_name") or prof.get("name") or pid),
+                platform=str(collected.get("platform") or plat),
+                url=str(collected.get("url") or ""),
+                followers=collected.get("followers"),
+                views=collected.get("views"),
+                likes=collected.get("likes"),
+                videos=collected.get("videos"),
+                health_status=str(collected.get("health_status") or "Live"),
+                raw_metrics=collected.get("raw_metrics"),
+                timestamp=collected.get("timestamp"),
+            )
+            return {"ok": True, "snapshot": saved}
+
+        raw_res = warmup_presets.run_warmup_queue(
+            target_profiles,
+            _collect_one,
+            max_concurrent=max_concurrent,
+            stop_event=stop_event,
+            on_progress=on_progress,
+        )
+        ok_flag, summary, norm_res = _summarize_batch_result(
+            f"Analytics ({platform or 'all'})", raw_res
+        )
+        return {
+            "ok": ok_flag,
+            "target_type": target_type,
+            "target_id": platform,
+            "summary": summary,
+            "result": norm_res,
+        }
+
+    raise ValueError(f"Unsupported schedule target_type: {target_type!r}")

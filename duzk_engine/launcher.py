@@ -290,7 +290,10 @@ def build_args(
             seen[key] = arg
 
     for flag in adapter.build_locale_timezone_args(locale, timezone):
-        seen[flag.split("=", 1)[0]] = flag
+        key = flag.split("=", 1)[0]
+        if key == "--accept-lang" and key in seen:
+            continue
+        seen[key] = flag
 
     if extension_paths:
         abs_paths = [os.path.abspath(p) for p in extension_paths]
@@ -322,11 +325,25 @@ def _resolve_context_kwargs(
         out["no_viewport"] = True
     else:
         out["viewport"] = viewport
-    if color_scheme:
-        out["color_scheme"] = color_scheme
-    out.update(kwargs)
-    if "no_viewport" in kwargs and "viewport" in out:
+    scheme = str(color_scheme or "").strip().lower()
+    if scheme in ("light", "dark", "no-preference"):
+        out["color_scheme"] = scheme
+    clean_kwargs = dict(kwargs)
+    raw_dpr = clean_kwargs.get("device_scale_factor")
+    if raw_dpr in (None, "", 0, "0"):
+        clean_kwargs.pop("device_scale_factor", None)
+    else:
+        with suppress(TypeError, ValueError):
+            dpr_val = float(raw_dpr)
+            if 0.5 <= dpr_val <= 4.0:
+                clean_kwargs["device_scale_factor"] = dpr_val
+            else:
+                clean_kwargs.pop("device_scale_factor", None)
+    out.update(clean_kwargs)
+    if "no_viewport" in clean_kwargs and "viewport" in out:
         out.pop("viewport", None)
+    if out.get("no_viewport"):
+        out.pop("device_scale_factor", None)
     return out
 
 

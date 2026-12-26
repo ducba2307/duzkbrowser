@@ -5,6 +5,8 @@ Adapted patterns from camofox-browser (MIT) and browser-harness for DuzkBrowser 
 
 from __future__ import annotations
 
+from contextlib import suppress
+import difflib
 import re
 import time
 from typing import Any
@@ -28,6 +30,25 @@ INTERACTIVE_ROLES: frozenset[str] = frozenset(
     }
 )
 
+LANDMARK_ROLES: frozenset[str] = frozenset(
+    {
+        "banner",
+        "complementary",
+        "contentinfo",
+        "dialog",
+        "alertdialog",
+        "form",
+        "main",
+        "navigation",
+        "region",
+        "search",
+    }
+)
+
+HEADING_ROLES: frozenset[str] = frozenset({"heading"})
+
+ARIA_HIGHLIGHT_ROOT_ID = "__duzk_aria_highlight_root"
+
 SKIP_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"datepicker", re.IGNORECASE),
     re.compile(r"date.?picker", re.IGNORECASE),
@@ -37,9 +58,106 @@ SKIP_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 _ARIA_BULLET_RE = re.compile(r"^(\s*-\s+)(.+)$")
 _ARIA_NODE_RE = re.compile(r'^(\w+)(\s+"((?:[^"\\]|\\.)*)")?(.*)$')
+_REF_MARKER_RE = re.compile(r"\[e\d+\]")
 _SUPPORTED_EXTRACT_TYPES: frozenset[str] = frozenset(
     {"string", "number", "integer", "boolean", "object", "null"}
 )
+
+HIGHLIGHT_ARIA_OVERLAY_JS = """(items) => {
+    const ROOT_ID = "__duzk_aria_highlight_root";
+    const existing = document.getElementById(ROOT_ID);
+    if (existing && existing.parentNode) {
+        existing.parentNode.removeChild(existing);
+    }
+    if (!Array.isArray(items) || items.length === 0) {
+        return { cleared: true, count: 0 };
+    }
+    const host = document.documentElement || document.body;
+    if (!host) {
+        return { cleared: true, count: 0 };
+    }
+    const root = document.createElement("div");
+    root.id = ROOT_ID;
+    root.setAttribute("aria-hidden", "true");
+    root.setAttribute("data-duzk-overlay", "aria-refs");
+    root.style.cssText = [
+        "position: fixed",
+        "inset: 0",
+        "width: 100vw",
+        "height: 100vh",
+        "pointer-events: none",
+        "z-index: 2147483647",
+        "overflow: visible",
+    ].join("; ");
+
+    const roleColors = {
+        button: "#2563EB",
+        link: "#059669",
+        textbox: "#D97706",
+        searchbox: "#D97706",
+        combobox: "#7C3AED",
+        checkbox: "#0891B2",
+        radio: "#0891B2",
+        switch: "#0891B2",
+        tab: "#DB2777",
+        menuitem: "#4F46E5",
+    };
+
+    for (const item of items) {
+        if (!item) continue;
+        const x = Number(item.x) || 0;
+        const y = Number(item.y) || 0;
+        const w = Math.max(2, Number(item.width) || 0);
+        const h = Math.max(2, Number(item.height) || 0);
+        const color = roleColors[String(item.role || "").toLowerCase()] || "#DC2626";
+
+        const box = document.createElement("div");
+        box.style.cssText = [
+            "position: fixed",
+            `left: ${x}px`,
+            `top: ${y}px`,
+            `width: ${w}px`,
+            `height: ${h}px`,
+            `border: 2px solid ${color}`,
+            "border-radius: 4px",
+            "box-sizing: border-box",
+            "background: rgba(37, 99, 235, 0.06)",
+            "pointer-events: none",
+        ].join("; ");
+        root.appendChild(box);
+
+        const badge = document.createElement("div");
+        badge.textContent = `[${item.ref}]`;
+        const badgeTop = Math.max(0, y - 17);
+        const badgeLeft = Math.max(0, x);
+        badge.style.cssText = [
+            "position: fixed",
+            `left: ${badgeLeft}px`,
+            `top: ${badgeTop}px`,
+            `background: ${color}`,
+            "color: #FFFFFF",
+            "font: 700 11px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+            "padding: 1px 5px",
+            "border-radius: 3px",
+            "box-shadow: 0 1px 3px rgba(0,0,0,0.4)",
+            "white-space: nowrap",
+            "pointer-events: none",
+        ].join("; ");
+        root.appendChild(badge);
+    }
+
+    host.appendChild(root);
+    return { cleared: false, count: items.length };
+}"""
+
+CLEAR_ARIA_OVERLAY_JS = """() => {
+    const existing = document.getElementById("__duzk_aria_highlight_root");
+    if (existing && existing.parentNode) {
+        existing.parentNode.removeChild(existing);
+        return true;
+    }
+    return false;
+}"""
 
 # Ancestor-aware visibility check (prefers native Element.checkVisibility)
 VISIBILITY_CHECK_JS = """(el) => {
@@ -185,6 +303,173 @@ def resolve_ref_locator(page: Any, ref_info: dict[str, Any]) -> Any:
     if name:
         return page.get_by_role(role, name=name, exact=True).nth(nth)
     return page.get_by_role(role).nth(nth)
+
+
+def compact_aria_snapshot(aria_yaml: str) -> str:
+    """Strip non-interactive boilerplate from ARIA YAML while keeping headings, landmarks, and [eN] lines."""
+    if not aria_yaml or not str(aria_yaml).strip():
+        return ""
+
+    out_lines: list[str] = []
+    indent_stack: list[int] = []
+
+    for line in str(aria_yaml).splitlines():
+        if not line.strip():
+            continue
+        orig_indent = len(line) - len(line.lstrip(" "))
+        stripped = line.lstrip(" ")
+
+        parsed = _parse_aria_line(line)
+        keep = False
+        if parsed is not None:
+            _prefix, _head_text, role_low, _name, mid_suffix, _trailing_colon = parsed
+            keep = (
+                role_low in HEADING_ROLES
+                or role_low in LANDMARK_ROLES
+                or bool(_REF_MARKER_RE.search(mid_suffix))
+            )
+        elif re.match(r"^-\s+.*\[e\d+\](?::)?\s*$", stripped):
+            keep = True
+
+        if not keep:
+            continue
+
+        while indent_stack and indent_stack[-1] >= orig_indent:
+            indent_stack.pop()
+        out_indent = len(indent_stack) * 2
+        out_lines.append(f"{' ' * out_indent}{stripped}")
+        indent_stack.append(orig_indent)
+
+    return "\n".join(out_lines)
+
+
+def diff_aria_snapshots(prev_yaml: str, curr_yaml: str) -> dict[str, Any]:
+    """Compute a token-saving line diff between two ARIA snapshots."""
+    prev_str = str(prev_yaml or "")
+    curr_str = str(curr_yaml or "")
+    prev_lines = [ln.rstrip() for ln in prev_str.splitlines() if ln.strip()]
+    curr_lines = [ln.rstrip() for ln in curr_str.splitlines() if ln.strip()]
+
+    if prev_lines == curr_lines:
+        return {
+            "unchanged": True,
+            "diff": "",
+            "added": [],
+            "removed": [],
+            "saved_chars": len(curr_str),
+        }
+
+    added: list[str] = []
+    removed: list[str] = []
+    matcher = difflib.SequenceMatcher(None, prev_lines, curr_lines)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag in ("delete", "replace"):
+            removed.extend(ln.strip() for ln in prev_lines[i1:i2] if ln.strip())
+        if tag in ("insert", "replace"):
+            added.extend(ln.strip() for ln in curr_lines[j1:j2] if ln.strip())
+
+    raw_diff = list(difflib.unified_diff(prev_lines, curr_lines, n=1, lineterm=""))
+    # Strip the two dummy file-header lines ('--- ', '+++ ') to save tokens.
+    if len(raw_diff) >= 2 and raw_diff[0].startswith("---") and raw_diff[1].startswith("+++"):
+        raw_diff = raw_diff[2:]
+    diff_text = "\n".join(raw_diff)
+
+    return {
+        "unchanged": False,
+        "diff": diff_text,
+        "added": added,
+        "removed": removed,
+        "saved_chars": max(0, len(curr_str) - len(diff_text)),
+    }
+
+
+def clear_aria_highlights(page: Any) -> bool:
+    """Remove non-destructive ARIA [eN] highlight badges from *page*."""
+    if page is None or not hasattr(page, "evaluate"):
+        return False
+    try:
+        page.evaluate(CLEAR_ARIA_OVERLAY_JS)
+        return True
+    except Exception:
+        return False
+
+
+def highlight_aria_refs(page: Any, refs: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Inject non-destructive fixed [eN] bounding-box badges onto *page* for visual debugging."""
+    if page is None or not hasattr(page, "evaluate"):
+        raise ValueError("A Playwright page with evaluate() is required")
+
+    ref_map = dict(refs or {})
+    if not ref_map:
+        clear_aria_highlights(page)
+        return {
+            "ok": True,
+            "total": 0,
+            "highlighted": 0,
+            "skipped": 0,
+            "refs": [],
+        }
+
+    items: list[dict[str, Any]] = []
+    skipped = 0
+
+    for ref_id, info in ref_map.items():
+        if not isinstance(info, dict) or not str(info.get("role") or "").strip():
+            skipped += 1
+            continue
+        box: Any = None
+        with suppress(Exception):
+            loc = resolve_ref_locator(page, info)
+            if hasattr(loc, "count"):
+                cnt = loc.count()
+                if isinstance(cnt, int) and cnt <= 0:
+                    skipped += 1
+                    continue
+            if hasattr(loc, "is_visible"):
+                vis = loc.is_visible()
+                if vis is False:
+                    skipped += 1
+                    continue
+            try:
+                box = loc.bounding_box(timeout=400)
+            except TypeError:
+                box = loc.bounding_box()
+
+        if not isinstance(box, dict):
+            skipped += 1
+            continue
+        try:
+            width = float(box.get("width") or 0.0)
+            height = float(box.get("height") or 0.0)
+            x = float(box.get("x") or 0.0)
+            y = float(box.get("y") or 0.0)
+        except (TypeError, ValueError):
+            skipped += 1
+            continue
+        if width <= 0.0 or height <= 0.0:
+            skipped += 1
+            continue
+
+        items.append(
+            {
+                "ref": str(ref_id),
+                "role": str(info.get("role") or "").strip().lower(),
+                "name": str(info.get("name") or ""),
+                "x": round(x, 2),
+                "y": round(y, 2),
+                "width": round(width, 2),
+                "height": round(height, 2),
+            }
+        )
+
+    page.evaluate(HIGHLIGHT_ARIA_OVERLAY_JS, items)
+    return {
+        "ok": True,
+        "total": len(ref_map),
+        "highlighted": len(items),
+        "skipped": skipped,
+        "refs": [item["ref"] for item in items],
+    }
 
 
 def validate_extract_schema(schema: dict[str, Any]) -> tuple[bool, str]:

@@ -23,8 +23,12 @@ from typing import Any
 
 _EMAIL_RE = re.compile(r"([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})")
 _TIKTOK_HANDLE_RE = re.compile(r"tiktok\.com/@([A-Za-z0-9_.]{2,32})", re.IGNORECASE)
+_TIKTOK_TITLE_HANDLE_RE = re.compile(r"(?:^|[\s(|])@([A-Za-z0-9_.]{2,32})(?=$|[\s)|\-–—·,])")
 _YT_HANDLE_RE = re.compile(r"youtube\.com/@([A-Za-z0-9_.-]{2,40})", re.IGNORECASE)
 _YT_CHANNEL_RE = re.compile(r"studio\.youtube\.com/channel/(UC[A-Za-z0-9_-]{10,40})", re.IGNORECASE)
+_SHOPEE_SHOP_URL_RE = re.compile(r"shopee\.vn/shop/([A-Za-z0-9_.-]{2,48})", re.IGNORECASE)
+_SHOPEE_AT_URL_RE = re.compile(r"shopee\.vn/@([A-Za-z0-9_.-]{2,48})", re.IGNORECASE)
+_SHOPEE_TITLE_HANDLE_RE = re.compile(r"(?:^|[\s(|])@([A-Za-z0-9_.-]{2,40})(?=$|[\s)|\-–—·,])")
 _FB_NUMERIC_ID_RE = re.compile(r"^\d{5,25}$")
 _FB_SLUG_URL_RE = re.compile(r"facebook\.com/(?!reel/|watch/|fxauth/|oidc/|login|recover|checkpoint|groups/|events/|marketplace/|gaming/|bookmarks|friends|notifications|messages|settings|help|policies|privacy)([A-Za-z0-9.]{3,50})/?$", re.IGNORECASE)
 
@@ -39,6 +43,82 @@ _GENERIC_FB_TITLES = {
     "notification",
     "notifications",
     "thông báo",
+}
+
+_GENERIC_TIKTOK_TITLES = {
+    "tiktok",
+    "tiktok studio",
+    "tiktok shop",
+    "tiktok shop seller center",
+    "tiktok shop affiliate",
+    "seller center",
+    "creator center",
+    "home",
+    "trang chủ",
+    "dashboard",
+    "tổng quan",
+    "analytics",
+    "phân tích",
+    "upload",
+    "tải lên",
+    "posts",
+    "bài đăng",
+    "orders",
+    "đơn hàng",
+    "products",
+    "sản phẩm",
+    "affiliate",
+    "login",
+    "log in",
+    "đăng nhập",
+}
+
+_GENERIC_SHOPEE_TITLES = {
+    "shopee",
+    "shopee việt nam",
+    "shopee viet nam",
+    "shopee affiliate",
+    "shopee affiliate program",
+    "affiliate",
+    "affiliate marketing",
+    "kênh người bán",
+    "shopee seller center",
+    "seller center",
+    "trang chủ",
+    "home",
+    "dashboard",
+    "tổng quan",
+    "offers",
+    "offer",
+    "hoa hồng",
+    "chiến dịch",
+    "báo cáo",
+    "reports",
+    "sản phẩm",
+    "products",
+    "đơn hàng",
+    "orders",
+    "tài chính",
+    "finance",
+    "giỏ hàng",
+    "cart",
+    "thanh toán",
+    "checkout",
+    "thông báo",
+    "notifications",
+    "login",
+    "log in",
+    "đăng nhập",
+}
+
+_SHOPEE_GENERIC_URL_SLUGS = {
+    "list",
+    "search",
+    "category",
+    "mall",
+    "flash_sale",
+    "cart",
+    "checkout",
 }
 
 
@@ -129,6 +209,152 @@ def _copy_sqlite_readonly(src: Path, tmp_dir: Path, name: str) -> sqlite3.Connec
         return None
 
 
+def _clean_portal_title_candidate(
+    title: str,
+    *,
+    affixes: tuple[str, ...],
+    generic_titles: set[str],
+) -> str:
+    """Strip portal branding affixes and return a non-generic account/shop name."""
+    t = str(title or "").strip()
+    if not t:
+        return ""
+    t = re.sub(r"^\(\d+\+?\)\s*", "", t)
+    for affix in affixes:
+        low = t.lower()
+        aff_low = affix.lower()
+        if low.endswith(aff_low):
+            t = t[: -len(affix)].strip(" |·-–—")
+        elif low.startswith(aff_low):
+            t = t[len(affix) :].strip(" |·-–—")
+    t = re.sub(r"^(?:shop|store|account|tài khoản)\s*:\s*", "", t, flags=re.IGNORECASE).strip()
+    if not t or len(t) > 48:
+        return ""
+    low_t = t.lower()
+    if low_t in generic_titles or "đăng nhập" in low_t or "log in" in low_t or "sign in" in low_t:
+        return ""
+    return t
+
+
+def _extract_tiktok_portal_identity(url: str, title: str) -> tuple[str, bool]:
+    """Extract TikTok Studio or TikTok Shop Seller handle/name from History URL/title.
+
+    Returns ``(handle_or_name, is_shop_portal)``.
+    """
+    u_low = str(url or "").lower()
+    if "tiktok.com" not in u_low:
+        return "", False
+
+    is_studio = "tiktokstudio" in u_low or "studio.tiktok.com" in u_low
+    is_shop_portal = any(
+        host in u_low
+        for host in (
+            "seller-vn.tiktok.com",
+            "seller.tiktok.com",
+            "affiliate.tiktok.com",
+            "affiliate-vn.tiktok.com",
+            "affiliate.tiktokshop.com",
+        )
+    )
+    # Check explicit @handle in title only on TikTok Studio / Shop / Affiliate portals
+    m_at = _TIKTOK_TITLE_HANDLE_RE.search(str(title or ""))
+    if m_at and (is_studio or is_shop_portal):
+        return "@" + m_at.group(1), is_shop_portal
+
+    if not (is_studio or is_shop_portal):
+        return "", False
+
+    cleaned = _clean_portal_title_candidate(
+        title,
+        affixes=(
+            "| TikTok Studio",
+            "- TikTok Studio",
+            "· TikTok Studio",
+            "TikTok Studio |",
+            "TikTok Studio -",
+            "| TikTok Shop Seller Center",
+            "- TikTok Shop Seller Center",
+            "TikTok Shop Seller Center -",
+            "TikTok Shop Seller Center |",
+            "| TikTok Shop Affiliate",
+            "- TikTok Shop Affiliate",
+            "TikTok Shop Affiliate -",
+            "| TikTok Shop",
+            "- TikTok Shop",
+            "TikTok Shop -",
+            "| Seller Center",
+            "- Seller Center",
+            "| TikTok",
+            "- TikTok",
+        ),
+        generic_titles=_GENERIC_TIKTOK_TITLES,
+    )
+    return cleaned, is_shop_portal
+
+
+def _extract_shopee_identity(url: str, title: str, *, has_shopee_cookie: bool) -> tuple[str, bool]:
+    """Extract Shopee Affiliate or Seller handle/shop from History URL/title.
+
+    Returns ``(identifier, is_authenticated_portal)``.
+    """
+    u = str(url or "")
+    u_low = u.lower()
+    if "shopee." not in u_low:
+        return "", False
+
+    is_portal = any(
+        host in u_low
+        for host in (
+            "affiliate.shopee.",
+            "banhang.shopee.",
+            "seller.shopee.",
+        )
+    )
+
+    m_at_url = _SHOPEE_AT_URL_RE.search(u)
+    if m_at_url and (is_portal or has_shopee_cookie):
+        return "@" + m_at_url.group(1), is_portal
+
+    m_shop_url = _SHOPEE_SHOP_URL_RE.search(u)
+    if m_shop_url and (is_portal or has_shopee_cookie):
+        slug = m_shop_url.group(1).strip()
+        if slug.lower() not in _SHOPEE_GENERIC_URL_SLUGS:
+            return slug, is_portal
+
+    if not is_portal:
+        return "", False
+
+    m_at_title = _SHOPEE_TITLE_HANDLE_RE.search(str(title or ""))
+    if m_at_title:
+        return "@" + m_at_title.group(1), True
+
+    cleaned = _clean_portal_title_candidate(
+        title,
+        affixes=(
+            "| Shopee Affiliate Program",
+            "- Shopee Affiliate Program",
+            "| Shopee Affiliate",
+            "- Shopee Affiliate",
+            "Shopee Affiliate |",
+            "Shopee Affiliate -",
+            "| Kênh Người Bán",
+            "- Kênh Người Bán",
+            "Kênh Người Bán |",
+            "Kênh Người Bán -",
+            "| Shopee Seller Center",
+            "- Shopee Seller Center",
+            "Shopee Seller Center |",
+            "Shopee Seller Center -",
+            "| Shopee Việt Nam",
+            "- Shopee Việt Nam",
+            "| Shopee",
+            "- Shopee",
+        ),
+        generic_titles=_GENERIC_SHOPEE_TITLES,
+    )
+    return cleaned, True
+
+
 def _extract_fb_title_name(title: str) -> str:
     t = str(title or "").strip()
     if not t:
@@ -175,7 +401,17 @@ def _build_summary_and_searchable(
         else:
             parts.append(f"{tag} (đã login)")
 
-        search_tokens.extend([key, tag, ident, uid, str(info.get("email") or ""), str(info.get("handle") or "")])
+        search_tokens.extend(
+            [
+                key,
+                tag,
+                ident,
+                uid,
+                str(info.get("email") or ""),
+                str(info.get("handle") or ""),
+                str(info.get("shop_handle") or ""),
+            ]
+        )
 
     if manual_profile:
         for f in ("account_username", "account_email", "channel_url"):
@@ -246,7 +482,7 @@ def scan_profile_accounts(
                     }
                 if _has_cookie("tiktok.com", ("sessionid", "sid_tt", "uid_tt", "ttwid")):
                     # Only mark logged_in on real session cookies; ttwid alone can be anonymous
-                    if _has_cookie("tiktok.com", ("sessionid", "sid_tt", "uid_tt", "sessionid_ss")):
+                    if _has_cookie("tiktok.com", ("sessionid", "sid_tt", "uid_tt", "sessionid_ss", "uid_tt_ss")):
                         accounts["tiktok"] = {"logged_in": True, "identifier": "", "source": "cookies"}
                 if _has_cookie("google.com", ("SID", "HSID", "APISID", "__Secure-1PSID")):
                     accounts["google"] = {"logged_in": True, "identifier": "", "source": "cookies"}
@@ -289,9 +525,12 @@ def scan_profile_accounts(
                     "SELECT url, title, visit_count FROM urls ORDER BY last_visit_time DESC LIMIT 400"
                 ).fetchall()
                 tt_handles: Counter[str] = Counter()
+                tt_shop_handles: Counter[str] = Counter()
+                sp_handles: Counter[str] = Counter()
                 yt_handles: Counter[str] = Counter()
                 fb_names: Counter[str] = Counter()
                 gmail_emails: Counter[str] = Counter()
+                has_shopee_cookie = "shopee" in accounts
 
                 for url, title, visits in hist_rows:
                     u = str(url or "")
@@ -306,6 +545,23 @@ def scan_profile_accounts(
                     if m_tt:
                         handle = "@" + m_tt.group(1)
                         tt_handles[handle] += weight
+                    else:
+                        tt_portal_id, is_tt_shop = _extract_tiktok_portal_identity(u, t)
+                        if tt_portal_id:
+                            if tt_portal_id.startswith("@"):
+                                tt_handles[tt_portal_id] += weight
+                            if is_tt_shop:
+                                tt_shop_handles[tt_portal_id] += weight
+                            elif not tt_portal_id.startswith("@"):
+                                tt_handles[tt_portal_id] += weight
+
+                    sp_id, sp_from_portal = _extract_shopee_identity(
+                        u,
+                        t,
+                        has_shopee_cookie=has_shopee_cookie,
+                    )
+                    if sp_id and (sp_from_portal or has_shopee_cookie):
+                        sp_handles[sp_id] += weight
 
                     m_yt = _YT_HANDLE_RE.search(u)
                     if m_yt:
@@ -330,12 +586,30 @@ def scan_profile_accounts(
                         accounts["youtube"]["identifier"] = top_email
                         accounts["youtube"]["email"] = top_email
 
-                if tt_handles:
-                    top_tt = tt_handles.most_common(1)[0][0]
+                if tt_handles or tt_shop_handles:
                     accounts.setdefault("tiktok", {"logged_in": True, "source": "history"})
-                    accounts["tiktok"]["handle"] = top_tt
-                    if not accounts["tiktok"].get("identifier"):
-                        accounts["tiktok"]["identifier"] = top_tt
+                    if tt_handles:
+                        at_only = [(h, c) for h, c in tt_handles.items() if h.startswith("@")]
+                        top_tt = (
+                            max(at_only, key=lambda pair: pair[1])[0]
+                            if at_only
+                            else tt_handles.most_common(1)[0][0]
+                        )
+                        accounts["tiktok"]["handle"] = top_tt
+                        if not accounts["tiktok"].get("identifier"):
+                            accounts["tiktok"]["identifier"] = top_tt
+                    if tt_shop_handles:
+                        top_tt_shop = tt_shop_handles.most_common(1)[0][0]
+                        accounts["tiktok"]["shop_handle"] = top_tt_shop
+                        if not accounts["tiktok"].get("identifier"):
+                            accounts["tiktok"]["identifier"] = top_tt_shop
+
+                if sp_handles:
+                    top_sp = sp_handles.most_common(1)[0][0]
+                    accounts.setdefault("shopee", {"logged_in": True, "source": "history"})
+                    accounts["shopee"]["handle"] = top_sp
+                    if not accounts["shopee"].get("identifier"):
+                        accounts["shopee"]["identifier"] = top_sp
 
                 if yt_handles:
                     top_yt = yt_handles.most_common(1)[0][0]
@@ -452,7 +726,7 @@ def deep_probe_profile_accounts(
             accounts["instagram"]["uid"] = val
             if not accounts["instagram"].get("identifier"):
                 accounts["instagram"]["identifier"] = val
-        elif "tiktok.com" in dom and name in ("sessionid", "sid_tt", "uid_tt"):
+        elif "tiktok.com" in dom and name in ("sessionid", "sid_tt", "uid_tt", "sessionid_ss", "uid_tt_ss"):
             accounts.setdefault("tiktok", {"logged_in": True, "source": "cdp"})
         elif "google.com" in dom and name in ("SID", "HSID"):
             accounts.setdefault("google", {"logged_in": True, "source": "cdp"})

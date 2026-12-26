@@ -60,6 +60,15 @@ def _validate_http_url(url: str) -> str:
     return cleaned
 
 
+def _normalize_metadata(raw: Any) -> dict[str, Any]:
+    """Validate and copy optional structured metadata dictionary."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("metadata must be a dictionary")
+    return copy.deepcopy(raw)
+
+
 def _normalize_choice(
     value: Any,
     allowed: tuple[str, ...],
@@ -372,6 +381,7 @@ class ContentStore(_BaseAtomicStore):
             hashtags = str(raw_hashtags or "").strip()
         media_folder = str(item.get("media_folder") or "").strip()
         notes = str(item.get("notes") or "").strip()
+        metadata = _normalize_metadata(item.get("metadata"))
         created_at = (
             str(item.get("created_at") or "").strip()
             or datetime.now().isoformat(timespec="seconds")
@@ -384,6 +394,7 @@ class ContentStore(_BaseAtomicStore):
             "hashtags": hashtags,
             "media_folder": media_folder,
             "notes": notes,
+            "metadata": metadata,
             "created_at": created_at,
         }
 
@@ -416,6 +427,7 @@ class AffiliateLinkStore(_BaseAtomicStore):
         base_url = _validate_http_url(str(item.get("base_url") or ""))
         default_utm_campaign = str(item.get("default_utm_campaign") or "").strip()
         commission_note = str(item.get("commission_note") or "").strip()
+        metadata = _normalize_metadata(item.get("metadata"))
         created_at = (
             str(item.get("created_at") or "").strip()
             or datetime.now().isoformat(timespec="seconds")
@@ -427,6 +439,7 @@ class AffiliateLinkStore(_BaseAtomicStore):
             "base_url": base_url,
             "default_utm_campaign": default_utm_campaign,
             "commission_note": commission_note,
+            "metadata": metadata,
             "created_at": created_at,
         }
 

@@ -1,56 +1,42 @@
-# CloakBrowser Manager 6.2.0
+# DuzkBrowser Manager 7.0.0
 
-Ứng dụng Windows (Python/Tkinter + CloakBrowser Chromium + MCP Server) để quản lý nhiều hồ sơ trình duyệt cô lập, nuôi tài khoản mạng xã hội (Facebook, TikTok, YouTube, Instagram, Shopee), sản xuất content, triển khai chiến dịch Affiliate và kết nối AI Agents.
+Ứng dụng desktop Windows (Python/Tkinter + `duzk_engine` Chromium không phụ thuộc key) để quản lý đa hồ sơ trình duyệt cô lập, đa dạng hóa vân tay phần cứng thực tế, nuôi tài khoản mạng xã hội (Facebook, TikTok, YouTube, Instagram, Shopee), sản xuất content, triển khai chiến dịch Affiliate và tích hợp sâu với AI Agents qua MCP / REST API v2.
 
-## Kiến trúc & Tính năng chính (v6.2.0)
+> **Lưu ý bảo mật dữ liệu**: Kho lưu trữ Git chỉ chứa mã nguồn, bộ test và cấu hình mẫu. Toàn bộ thư mục `data/`, hồ sơ trình duyệt, cookie, tài khoản vault, proxy, log và bản build nhị phân được loại trừ qua `.gitignore`.
 
-### 1. Quản lý Hồ sơ & Anti-Detect
-- **Cô lập hoàn toàn**: Mỗi hồ sơ có thư mục dữ liệu riêng, `fingerprint_seed` cố định không trùng lặp, cấu hình Proxy/Geo/Timezone/Locale độc lập.
-- **Đa dạng hóa phần cứng hàng loạt** (`⋯ Thêm > Đa dạng hóa phần cứng (FP)`): Áp dụng GPU, CPU cores, RAM, độ phân giải và browser brand thực tế từ `fingerprint_pool.py` mà không thay đổi `fingerprint_seed`.
-- **Quét tài khoản đã đăng nhập** (`account_discovery.py`): Đọc nhanh bản sao SQLite read-only (`Cookies`, `History`, `Login Data`, `Preferences`) để hiển thị tài khoản Facebook (tên + UID), TikTok (`@handle`), YouTube, Gmail, Instagram, Shopee ngay trên bảng chính và tìm kiếm tức thì.
-- **Account Vault & 2FA TOTP** (`account_vault.py`): Mã hóa Windows DPAPI, tạo mã OTP 6 số trực tiếp trên app, API và MCP.
-- **Dọn cache trình duyệt an toàn** (`clean_profile_caches`): Giải phóng GB cache tạm (`Cache`, `Code Cache`, `GPUCache`, `Service Worker CacheStorage`) mà **giữ nguyên toàn bộ Cookie, phiên đăng nhập, Local Storage, History và seed**.
-- **Xoay vòng log JSONL tự động** (`rotate_jsonl_if_needed`) cho `activity.jsonl`, `warmup_logs.jsonl` và `campaign_history.jsonl`.
+## Kiến trúc & Tính năng chính (v7.0.0)
 
-### 2. Nuôi nick, Đăng bài & Chiến dịch Affiliate
-- **Hàng đợi Nuôi nick & Lịch tự động hằng ngày** (`dialogs_creator.py` / `creator_ops.py`): 12+ kịch bản warm-up (`warmup_presets.py`), chạy đa luồng có kiểm soát, tự phát hiện **Checkpoint / Hạn chế / Die / Chưa đăng nhập** và tự động đồng bộ `platform` & `tags` từ tài khoản đã quét.
-- **Content & Affiliate Hub (5 Tab)**:
-  1. Kho Content & Spintax
-  2. Link Affiliate & Sub-ID tự động theo từng profile
-  3. Đăng bài đa kênh (**Facebook**, **TikTok Studio**, **YouTube Studio**) kèm nạp sẵn file & caption qua CDP
-  4. **Chiến dịch Seeding** tự động với `CampaignLedger` chống trùng lặp ($O(L + N \times M)$), jitter ngẫu nhiên, guard chống Checkpoint và xuất báo cáo CSV/Excel
-  5. **Báo cáo Kênh (Analytics)** (`analytics_core.py`): Thu thập số liệu TikTok Studio / YouTube Studio / Facebook qua CDP, tự phân tích định dạng EN/VN (`1.2K`, `1,5 Tr`), theo dõi **delta tăng/giảm** và xuất CSV/Excel
+### 1. Lõi độc lập `duzk_engine` & Đa dạng hóa Vân tay
+- **Đa engine không cần bản quyền bên thứ 3** (`duzk_engine/engines.py`): Hỗ trợ `CloakLegacy146Adapter` (Chromium 146 offline) và `FingerprintChromiumAdapter` (`adryfish/fingerprint-chromium` tải qua GitHub release với xác thực SHA-256 & chống Zip-Slip).
+- **Kho 38 cấu hình thiết bị + Matrix Synthesizer** (`fingerprint_pool.py`): Phủ Windows 10/11, macOS Apple Silicon, Linux Mesa/NVIDIA, iOS và Android; sinh tổ hợp GPU, CPU, RAM, độ phân giải, DPR (`--force-device-scale-factor`), chiều cao Taskbar (`--fingerprint-taskbar-height`), SSD Storage Quota (`16` mức `--fingerprint-storage-quota`), Dark/Light (`--force-dark-mode`), WebRTC Policy (`--force-webrtc-ip-handling-policy`), `--accept-lang`, `--fingerprint-fonts-dir`.
+- **Đa dạng hóa chống trùng lặp hàng loạt** (`⋯ Thêm > Đa dạng hóa phần cứng (FP)` / MCP `diversify_fingerprints`): Tự sửa các hồ sơ thiếu hoặc trùng phần cứng mà giữ nguyên `fingerprint_seed`, cookies và phiên đăng nhập.
+- **Bảo vệ danh tính & lưu trữ**: `fingerprint_seed` cố định bất biến, mã hóa DPAPI cho mật khẩu/2FA TOTP (`account_vault.py`), quét tài khoản đã đăng nhập read-only (`account_discovery.py`), dọn cache an toàn (`clean_profile_caches`) và phục hồi JSON nguyên tử kèm khóa phiên Windows.
 
-### 3. Kết nối AI Agents (MCP Server & Local REST API v2)
-- **MCP Server `stdio` (36 tools)** ([cloak_mcp_server.py](cloak_mcp_server.py)):
-  - Khởi chạy qua `python cloak_mcp_server.py`, `python app.py --mcp`, hoặc `CloakBrowserManager.exe --mcp`.
-  - **Hybrid thông minh**: Tự dùng chung phiên GUI qua `127.0.0.1:19995` khi app mở; khi GUI đóng sẽ tự chạy standalone (có bảo vệ **fail-closed proxy**, hỗ trợ cả proxy có user/pass qua `launch_persistent_context` để không bao giờ lộ IP thật).
-  - Kết nối Playwright CDP tái sử dụng helper `_cdp_browser` cho `browser_snapshot` (tối ưu token), `browser_eval_js`, `browser_interact`, `browser_screenshot` (base64), `browser_tabs`, `run_workflow`, `clean_profile_caches`.
-- **REST API v2 (`127.0.0.1:19995`, Bearer Token)** (`api_server.py`):
-  - `GET /api/v1/health`, `/api/v2/health`, `/api/v2/schema`
-  - `GET/POST /api/v2/profiles` (`?q=&platform=&group=&status=&account=&limit=`)
-  - `GET/PATCH/DELETE /api/v2/profiles/{id}`, `/clone`, `/otp`, `/start`, `/stop`, `/status`, `/workflow`, `/workflow-sync`, `/cookies`
-  - `POST /api/v2/profiles/scan-accounts`, `/api/v2/profiles/sync-platforms`
-  - `POST /api/v2/maintenance/clean-caches`
-  - `GET /api/v2/analytics/summary`, `/api/v2/analytics/history`
-  - `GET/POST /api/v2/campaigns`, `GET/POST /api/v2/warmup-schedule`
-  - `GET/POST /api/v2/proxies`, `POST /api/v2/proxies/{id}/test`
+### 2. Tự động hóa Nuôi nick, Content & Affiliate Hub
+- **Lịch tự động & Hàng đợi Nuôi nick** (`creator_ops.py`, `automation_scheduler.py`, `warmup_presets.py`): Lập lịch daily/interval/weekdays/cron, chạy đa luồng có kiểm soát và tự phát hiện trạng thái `Live / Checkpoint / Restricted / Die`.
+- **Affiliate Clipper & Content Hub** (`content_affiliate.py`, `extensions/affiliate-clipper/`): Clip sản phẩm Shopee/Lazada/TikTok trực tiếp từ trình duyệt về app qua ghép nối PIN 6 số một lần, gắn Sub-ID/UTM tự động và quản lý chiến dịch Seeding chống trùng lặp (`CampaignLedger`).
+- **Báo cáo KPI Kênh** (`analytics_core.py`): Thu thập số liệu via network-intercept/CDP, tính delta tăng/giảm, phát hiện biến động follower/view và xuất CSV/XLSX.
 
-## Cấu trúc module chính
-- `app.py` — Giao diện chính (`CloakManager`) & worker runtime (`BrowserWorker`)
-- `dialogs_creator.py` — `ContentAffiliateDialog`, `WarmupQueueDialog`
-- `dialogs_integrations.py` — `LocalAPIDialog`, `ExtensionLibraryDialog`, `CloudSyncDialog`
-- `manager_core.py` — Lưu trữ atomic, DPAPI, proxy, backup, trash, cache cleaner, log rotation
-- `cloak_mcp_server.py` — MCP stdio server (36 tools) + `HybridBackend` + `StandaloneBrowserManager` + `CdpPageController`
-- `api_server.py` — Local REST API v1/v2 server
-- `creator_ops.py` — Auto-Warmup scheduler, checkpoint detector, multi-channel publisher, campaign runner & anti-duplicate ledger
-- `analytics_core.py` — Channel KPI parser, snapshot store, delta calculator & CSV/XLSX exporter
-- `account_discovery.py` — Offline SQLite & CDP account discovery
+### 3. AI Agent Native: 53 MCP Tools & REST API v2 (`127.0.0.1:19995`)
+- **MCP Server (53 tools)** ([cloak_mcp_server.py](cloak_mcp_server.py)): Hỗ trợ cả `stdio` (`python app.py --mcp` / `CloakBrowserManager.exe --mcp`) và Streamable HTTP (`POST /mcp`, tương thích spec `2025-06-18` / `2026-07-28`), MCP Resources, 5 Prompts, ARIA `[eN]` snapshots, highlight refs, live CDP action recorder, 1-click cài cấu hình MCP cho Antigravity / Cursor / Claude Desktop / Claude Code (`mcp_config_writer.py`).
+- **Local REST API v1/v2** ([api_server.py](api_server.py)): Xác thực Bearer Token, đối xứng 100% schema (`GET /api/v2/schema`), hỗ trợ đầy đủ CRUD hồ sơ, OTP 2FA, cookies, proxy sticky, sync platform, `POST /api/v2/profiles/diversify-fingerprints`, schedules, analytics và campaign runner.
 
-## Kiểm thử & Đóng gói
+## Cài đặt từ mã nguồn
+
 ```powershell
-& "d:\VIBECODE\CloakBrowser\.venv\Scripts\python.exe" -m unittest discover -s "d:\VIBECODE\CloakBrowserApp" -p "test_*.py" -v
-& "d:\VIBECODE\CloakBrowser\.venv\Scripts\python.exe" app.py --smoke-test
-& "d:\VIBECODE\CloakBrowser\.venv\Scripts\python.exe" app.py --ui-smoke-test
-& "d:\VIBECODE\CloakBrowser\.venv\Scripts\python.exe" -m PyInstaller --noconfirm CloakBrowserManager.spec
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe app.py
+```
+
+## Kiểm thử & Đóng gói Windows `.exe`
+
+```powershell
+# Chạy toàn bộ unit test (251+ test) và smoke tests
+python -m unittest discover -s . -p "test_*.py" -v
+python app.py --smoke-test
+python app.py --ui-smoke-test
+
+# Đóng gói thành EXE + file ZIP portable sạch dữ liệu trong thư mục releases\
+powershell -ExecutionPolicy Bypass -File .\build_app.ps1
 ```

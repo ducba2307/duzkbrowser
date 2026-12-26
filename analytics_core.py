@@ -6,6 +6,7 @@ channel KPI metrics across Facebook, TikTok Studio, and YouTube Studio.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 import csv
 from datetime import datetime
@@ -17,7 +18,7 @@ import re
 import tempfile
 import threading
 import uuid
-from typing import Any
+from typing import Any, Callable
 
 import creator_ops
 import manager_core as core
@@ -944,4 +945,514 @@ def collect_channel_metrics_via_cdp(
             "target_url": target_url,
             "text_length": len(body_text),
         },
+    }
+
+
+# ---------------------------------------------------------------------------
+# 5. Batch Multi-Channel Collection & Portfolio Insights / Alerts Engine
+# ---------------------------------------------------------------------------
+
+_ALERT_HEALTH_STATUSES = {
+    "checkpoint": ("Checkpoint", "critical"),
+    "die": ("Die", "critical"),
+    "hạn chế": ("Hạn chế", "warning"),
+    "restricted": ("Hạn chế", "warning"),
+    "chưa đăng nhập": ("Chưa đăng nhập", "warning"),
+}
+
+
+def _parse_iso_datetime(raw: Any) -> datetime | None:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone().replace(tzinfo=None)
+    return dt
+
+
+def collect_batch_channel_metrics(
+    targets: list[dict[str, Any]],
+    *,
+    store: ChannelMetricsStore | None = None,
+    collector_fn: Callable[..., dict[str, Any]] | None = None,
+    endpoint_resolver: Callable[[dict[str, Any]], tuple[int | None, str | None]] | None = None,
+    default_platform: str = "",
+    max_concurrent: int = 2,
+    timeout_ms: int = 30000,
+    stop_event: threading.Event | None = None,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """Collect channel KPIs across multiple profiles with bounded concurrency and per-target isolation."""
+    items = [t for t in (targets or []) if isinstance(t, dict)]
+    total = len(items)
+    if total == 0:
+        return {
+            "ok": True,
+            "total": 0,
+            "ok_count": 0,
+            "failed_count": 0,
+            "skipped_count": 0,
+            "results": [],
+            "snapshots": [],
+        }
+
+    collector = collector_fn or collect_channel_metrics_via_cdp
+    workers = max(1, min(4, int(max_concurrent or 2)))
+    state_lock = threading.Lock()
+    ordered_results: list[dict[str, Any] | None] = [None] * total
+    saved_snapshots: list[dict[str, Any]] = []
+    counters = {"completed": 0, "ok": 0, "failed": 0, "skipped": 0}
+
+    def _is_stopped() -> bool:
+        return bool(stop_event is not None and stop_event.is_set())
+
+    def _record_outcome(idx: int, outcome_kind: str, payload: dict[str, Any]) -> None:
+        with state_lock:
+            counters["completed"] += 1
+            counters[outcome_kind] += 1
+            ordered_results[idx] = payload
+            snap = payload.get("snapshot")
+            if isinstance(snap, dict):
+                saved_snapshots.append(snap)
+            if on_progress is not None:
+                on_progress(
+                    {
+                        "completed": counters["completed"],
+                        "total": total,
+                        "ok": counters["ok"],
+                        "failed": counters["failed"],
+                        "skipped": counters["skipped"],
+                        "profile_id": payload.get("profile_id", ""),
+                        "profile_name": payload.get("profile_name", ""),
+                        "platform": payload.get("platform", ""),
+                        "result": dict(payload),
+                    }
+                )
+
+    def _run_target(idx: int, raw_target: dict[str, Any]) -> None:
+        prof = raw_target.get("profile") if isinstance(raw_target.get("profile"), dict) else raw_target
+        pid = str(prof.get("id") or "").strip()
+        pname = str(prof.get("name") or pid or "Profile").strip()
+        raw_plat = str(raw_target.get("platform") or prof.get("platform") or default_platform or "").strip()
+        canonical_plat = normalize_platform_name(raw_plat)
+
+        if _is_stopped():
+            _record_outcome(
+                idx,
+                "skipped",
+                {
+                    "ok": False,
+                    "skipped": True,
+                    "profile_id": pid,
+                    "profile_name": pname,
+                    "platform": canonical_plat or raw_plat,
+                    "error": "Stopped",
+                },
+            )
+            return
+
+        if canonical_plat not in CHANNEL_STUDIO_URLS:
+            _record_outcome(
+                idx,
+                "skipped",
+                {
+                    "ok": False,
+                    "skipped": True,
+                    "profile_id": pid,
+                    "profile_name": pname,
+                    "platform": canonical_plat or raw_plat,
+                    "error": f"Unsupported analytics platform: {raw_plat or '(empty)'}",
+                },
+            )
+            return
+
+        debug_port = raw_target.get("debug_port")
+        ws_endpoint = raw_target.get("ws_endpoint")
+        if not debug_port and not ws_endpoint and endpoint_resolver is not None:
+            try:
+                debug_port, ws_endpoint = endpoint_resolver(prof)
+            except Exception as exc:
+                _record_outcome(
+                    idx,
+                    "failed",
+                    {
+                        "ok": False,
+                        "profile_id": pid,
+                        "profile_name": pname,
+                        "platform": canonical_plat,
+                        "error": str(exc),
+                    },
+                )
+                return
+
+        try:
+            res = collector(
+                profile=prof,
+                platform=canonical_plat,
+                debug_port=debug_port,
+                ws_endpoint=ws_endpoint,
+                timeout_ms=int(timeout_ms),
+            )
+            res_dict = dict(res) if isinstance(res, dict) else {"ok": False, "error": "Invalid collector response"}
+        except Exception as exc:
+            _record_outcome(
+                idx,
+                "failed",
+                {
+                    "ok": False,
+                    "profile_id": pid,
+                    "profile_name": pname,
+                    "platform": canonical_plat,
+                    "error": str(exc),
+                },
+            )
+            return
+
+        res_dict.setdefault("profile_id", pid)
+        res_dict.setdefault("profile_name", pname)
+        res_dict.setdefault("platform", canonical_plat)
+
+        if res_dict.get("ok"):
+            if store is not None:
+                snap = store.record_snapshot(
+                    profile_id=str(res_dict.get("profile_id") or pid),
+                    profile_name=str(res_dict.get("profile_name") or pname),
+                    platform=str(res_dict.get("platform") or canonical_plat),
+                    url=str(res_dict.get("url") or ""),
+                    followers=res_dict.get("followers"),
+                    views=res_dict.get("views"),
+                    likes=res_dict.get("likes"),
+                    videos=res_dict.get("videos"),
+                    health_status=str(res_dict.get("health_status") or "Live"),
+                    raw_metrics=res_dict.get("raw_metrics") if isinstance(res_dict.get("raw_metrics"), dict) else {},
+                    timestamp=res_dict.get("timestamp"),
+                )
+                res_dict["snapshot"] = snap
+            _record_outcome(idx, "ok", res_dict)
+        else:
+            kind = "skipped" if res_dict.get("skipped") else "failed"
+            _record_outcome(idx, kind, res_dict)
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = [executor.submit(_run_target, idx, target) for idx, target in enumerate(items)]
+        for fut in futures:
+            fut.result()
+
+    return {
+        "ok": True,
+        "total": total,
+        "ok_count": counters["ok"],
+        "failed_count": counters["failed"],
+        "skipped_count": counters["skipped"],
+        "results": [r for r in ordered_results if r is not None],
+        "snapshots": saved_snapshots,
+    }
+
+
+def compute_channel_insights(
+    store: ChannelMetricsStore | list[dict[str, Any]] | None,
+    profiles: list[dict[str, Any]] | None = None,
+    *,
+    now: datetime | None = None,
+    stale_hours: float = 48.0,
+    follower_drop_pct: float = 5.0,
+    view_spike_ratio: float = 1.5,
+    view_spike_min_delta: int = 1000,
+) -> dict[str, Any]:
+    """Compute portfolio totals, engagement rates, top movers, and actionable alerts."""
+    if isinstance(store, ChannelMetricsStore):
+        summaries = store.summarize_channels()
+    elif isinstance(store, list):
+        summaries = [dict(x) for x in store if isinstance(x, dict)]
+    else:
+        summaries = []
+
+    ref_now = now or datetime.now()
+    if ref_now.tzinfo is not None:
+        ref_now = ref_now.astimezone().replace(tzinfo=None)
+
+    profiles_by_id: dict[str, dict[str, Any]] = {
+        str(p.get("id") or "").strip(): p
+        for p in (profiles or [])
+        if isinstance(p, dict) and str(p.get("id") or "").strip()
+    }
+
+    total_followers = 0
+    total_views = 0
+    total_likes = 0
+    total_videos = 0
+    total_delta_followers = 0
+    total_delta_views = 0
+    total_delta_likes = 0
+    by_platform: dict[str, dict[str, Any]] = {}
+    enriched_channels: list[dict[str, Any]] = []
+    alerts: list[dict[str, Any]] = []
+    flagged_health_pids: set[str] = set()
+
+    for ch in summaries:
+        item = dict(ch)
+        pid = str(item.get("profile_id") or "").strip()
+        pname = str(item.get("profile_name") or pid or "Kênh").strip()
+        plat = normalize_platform_name(str(item.get("platform") or "")) or str(item.get("platform") or "Khác")
+
+        followers = item.get("followers")
+        views = item.get("views")
+        likes = item.get("likes")
+        videos = item.get("videos")
+        d_followers = item.get("delta_followers")
+        d_views = item.get("delta_views")
+        d_likes = item.get("delta_likes")
+
+        if followers is not None:
+            total_followers += int(followers)
+        if views is not None:
+            total_views += int(views)
+        if likes is not None:
+            total_likes += int(likes)
+        if videos is not None:
+            total_videos += int(videos)
+        if d_followers is not None:
+            total_delta_followers += int(d_followers)
+        if d_views is not None:
+            total_delta_views += int(d_views)
+        if d_likes is not None:
+            total_delta_likes += int(d_likes)
+
+        plat_bucket = by_platform.setdefault(
+            plat,
+            {
+                "platform": plat,
+                "channels": 0,
+                "followers": 0,
+                "views": 0,
+                "likes": 0,
+                "videos": 0,
+                "engagement_rate": 0.0,
+            },
+        )
+        plat_bucket["channels"] += 1
+        plat_bucket["followers"] += int(followers or 0)
+        plat_bucket["views"] += int(views or 0)
+        plat_bucket["likes"] += int(likes or 0)
+        plat_bucket["videos"] += int(videos or 0)
+
+        engagement_rate: float | None = None
+        engagement_ratio: float | None = None
+        if likes is not None and views is not None and int(views) > 0:
+            engagement_ratio = round(int(likes) / int(views), 4)
+            engagement_rate = round((int(likes) / int(views)) * 100.0, 2)
+
+        avg_views_per_video: float | None = None
+        if views is not None and videos is not None and int(videos) > 0:
+            avg_views_per_video = round(int(views) / int(videos), 1)
+
+        snap_dt = _parse_iso_datetime(item.get("timestamp"))
+        age_hours: float | None = None
+        is_stale = False
+        if snap_dt is not None:
+            age_hours = round((ref_now - snap_dt).total_seconds() / 3600.0, 2)
+            if age_hours > float(stale_hours):
+                is_stale = True
+                alerts.append(
+                    {
+                        "type": "stale_metrics",
+                        "severity": "warning",
+                        "profile_id": pid,
+                        "profile_name": pname,
+                        "platform": plat,
+                        "message": f"{pname} ({plat}) chưa cập nhật số liệu {age_hours:.1f}h (ngưỡng {stale_hours:g}h).",
+                        "details": {
+                            "last_updated": str(item.get("timestamp") or ""),
+                            "age_hours": age_hours,
+                            "stale_threshold_hours": float(stale_hours),
+                        },
+                    }
+                )
+
+        if d_followers is not None and int(d_followers) < 0 and followers is not None:
+            prev_f = int(followers) - int(d_followers)
+            drop_pct = (abs(int(d_followers)) / prev_f) * 100.0 if prev_f > 0 else 100.0
+            if drop_pct >= float(follower_drop_pct):
+                alerts.append(
+                    {
+                        "type": "follower_drop",
+                        "severity": "critical" if drop_pct >= 20.0 else "warning",
+                        "profile_id": pid,
+                        "profile_name": pname,
+                        "platform": plat,
+                        "message": f"{pname} ({plat}) giảm {abs(int(d_followers)):,} followers (-{drop_pct:.1f}%).",
+                        "details": {
+                            "followers": int(followers),
+                            "previous_followers": prev_f,
+                            "delta_followers": int(d_followers),
+                            "drop_pct": round(drop_pct, 2),
+                        },
+                    }
+                )
+
+        if d_views is not None and int(d_views) >= int(view_spike_min_delta) and views is not None:
+            prev_v = int(views) - int(d_views)
+            ratio = (int(views) / prev_v) if prev_v > 0 else None
+            if prev_v <= 0 or (ratio is not None and ratio >= float(view_spike_ratio)):
+                alerts.append(
+                    {
+                        "type": "view_spike",
+                        "severity": "info",
+                        "profile_id": pid,
+                        "profile_name": pname,
+                        "platform": plat,
+                        "message": f"{pname} ({plat}) tăng vọt +{int(d_views):,} views.",
+                        "details": {
+                            "views": int(views),
+                            "previous_views": prev_v,
+                            "delta_views": int(d_views),
+                            "ratio": round(ratio, 2) if ratio is not None else None,
+                        },
+                    }
+                )
+
+        prof_record = profiles_by_id.get(pid, {})
+        snap_health = str(item.get("health_status") or "").strip()
+        prof_health = str(prof_record.get("account_status") or "").strip()
+        matched_health = None
+        for cand in (snap_health, prof_health):
+            cand_low = cand.lower()
+            if cand_low in _ALERT_HEALTH_STATUSES:
+                matched_health = _ALERT_HEALTH_STATUSES[cand_low]
+                break
+        if matched_health is not None:
+            norm_status, severity = matched_health
+            dedup_key = pid or f"{pname}:{plat}"
+            if dedup_key not in flagged_health_pids:
+                flagged_health_pids.add(dedup_key)
+                alerts.append(
+                    {
+                        "type": "checkpoint_or_die",
+                        "severity": severity,
+                        "profile_id": pid,
+                        "profile_name": pname,
+                        "platform": plat,
+                        "message": f"{pname} ({plat}) ở trạng thái {norm_status}.",
+                        "details": {
+                            "health_status": snap_health or norm_status,
+                            "account_status": prof_health or norm_status,
+                        },
+                    }
+                )
+
+        item["engagement_rate"] = engagement_rate
+        item["engagement_ratio"] = engagement_ratio
+        item["avg_views_per_video"] = avg_views_per_video
+        item["age_hours"] = age_hours
+        item["stale"] = is_stale
+        enriched_channels.append(item)
+
+    # Check profiles that are Checkpoint/Die even without analytics snapshots yet
+    for pid, prof in profiles_by_id.items():
+        if pid in flagged_health_pids:
+            continue
+        acc_status = str(prof.get("account_status") or "").strip()
+        matched = _ALERT_HEALTH_STATUSES.get(acc_status.lower())
+        if matched is not None:
+            norm_status, severity = matched
+            flagged_health_pids.add(pid)
+            pname = str(prof.get("name") or pid).strip()
+            plat = normalize_platform_name(str(prof.get("platform") or "")) or str(prof.get("platform") or "Khác")
+            alerts.append(
+                {
+                    "type": "checkpoint_or_die",
+                    "severity": severity,
+                    "profile_id": pid,
+                    "profile_name": pname,
+                    "platform": plat,
+                    "message": f"{pname} ({plat}) ở trạng thái {norm_status}.",
+                    "details": {
+                        "health_status": norm_status,
+                        "account_status": acc_status,
+                    },
+                }
+            )
+
+    for pb in by_platform.values():
+        pb["engagement_rate"] = (
+            round((pb["likes"] / pb["views"]) * 100.0, 2) if pb["views"] > 0 else 0.0
+        )
+
+    portfolio_engagement_rate = (
+        round((total_likes / total_views) * 100.0, 2) if total_views > 0 else 0.0
+    )
+
+    engagement_rates = sorted(
+        [
+            {
+                "profile_id": ch.get("profile_id", ""),
+                "profile_name": ch.get("profile_name", ""),
+                "platform": ch.get("platform", ""),
+                "engagement_rate": ch["engagement_rate"],
+                "engagement_ratio": ch["engagement_ratio"],
+                "views": ch.get("views"),
+                "likes": ch.get("likes"),
+            }
+            for ch in enriched_channels
+            if ch.get("engagement_rate") is not None
+        ],
+        key=lambda row: row["engagement_rate"],
+        reverse=True,
+    )
+
+    movers = {
+        "followers_up": sorted(
+            [ch for ch in enriched_channels if ch.get("delta_followers") is not None and int(ch["delta_followers"]) > 0],
+            key=lambda ch: int(ch["delta_followers"]),
+            reverse=True,
+        )[:5],
+        "followers_down": sorted(
+            [ch for ch in enriched_channels if ch.get("delta_followers") is not None and int(ch["delta_followers"]) < 0],
+            key=lambda ch: int(ch["delta_followers"]),
+        )[:5],
+        "views_up": sorted(
+            [ch for ch in enriched_channels if ch.get("delta_views") is not None and int(ch["delta_views"]) > 0],
+            key=lambda ch: int(ch["delta_views"]),
+            reverse=True,
+        )[:5],
+        "top_engagement": engagement_rates[:5],
+    }
+
+    alert_counts = {
+        "total": len(alerts),
+        "follower_drop": sum(1 for a in alerts if a["type"] == "follower_drop"),
+        "view_spike": sum(1 for a in alerts if a["type"] == "view_spike"),
+        "checkpoint_or_die": sum(1 for a in alerts if a["type"] == "checkpoint_or_die"),
+        "stale_metrics": sum(1 for a in alerts if a["type"] == "stale_metrics"),
+        "critical": sum(1 for a in alerts if a["severity"] == "critical"),
+        "warning": sum(1 for a in alerts if a["severity"] == "warning"),
+        "info": sum(1 for a in alerts if a["severity"] == "info"),
+    }
+
+    return {
+        "ok": True,
+        "generated_at": ref_now.isoformat(timespec="seconds"),
+        "totals": {
+            "channels_count": len(enriched_channels),
+            "followers": total_followers,
+            "views": total_views,
+            "likes": total_likes,
+            "videos": total_videos,
+            "delta_followers": total_delta_followers,
+            "delta_views": total_delta_views,
+            "delta_likes": total_delta_likes,
+            "engagement_rate": portfolio_engagement_rate,
+        },
+        "by_platform": by_platform,
+        "channels": enriched_channels,
+        "engagement_rates": engagement_rates,
+        "movers": movers,
+        "alerts": alerts,
+        "alert_counts": alert_counts,
     }

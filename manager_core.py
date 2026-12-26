@@ -629,6 +629,13 @@ def default_profile() -> dict:
         "fp_brand": "",
         "fp_brand_version": "",
         "fp_platform_version": "",
+        "fp_storage_quota": "",
+        "fp_taskbar_height": "",
+        "fp_fonts_dir": "",
+        "fp_color_scheme": "auto",
+        "fp_dpr": "",
+        "fp_webrtc_policy": "default",
+        "fp_accept_lang": "",
         "device_mode": "desktop",
         "mobile_preset": "",
         "humanize_mode": "default",
@@ -2065,7 +2072,7 @@ def preflight_profile(
         elif resources and available_gb < 2:
             add("warning", "memory_low", "RAM trống dưới 2 GB.")
 
-    custom_fonts = str(profile.get("fonts_dir") or "").strip()
+    custom_fonts = str(profile.get("fp_fonts_dir") or profile.get("fonts_dir") or "").strip()
     if custom_fonts and not Path(custom_fonts).is_dir():
         add("warning", "missing_fonts_dir", f"Thư mục font riêng không tồn tại: {custom_fonts}")
 
@@ -2627,6 +2634,13 @@ def binary_capabilities(diagnostics: dict | None = None) -> dict:
         "binary_version": binary.get("version") or "unknown",
         "installed": bool(binary.get("installed")),
         "supported_flags": supported_flags,
+        "extended_runtime_flags": [
+            "--force-dark-mode",
+            "--force-device-scale-factor",
+            "--force-webrtc-ip-handling-policy",
+            "--touch-events",
+            "--accept-lang",
+        ],
         "free_flags": supported_flags,
         "pro_only_flags": [
             "--fingerprint-portable-cookies",
@@ -3574,6 +3588,30 @@ def clean_profile_caches(
         "removed_files": removed_files,
         "errors": errors,
     }
+
+
+def diversify_profiles(
+    store: ProfileStore,
+    *,
+    profile_ids: list[str] | None = None,
+    force_duplicates: bool = True,
+    force_all: bool = False,
+    include_params: bool = True,
+) -> dict:
+    """Assign diverse real-device hardware & runtime parameters across profiles cleanly."""
+    import fingerprint_pool as _fp_pool
+
+    targets = {str(pid).strip() for pid in profile_ids if str(pid).strip()} if profile_ids else None
+    result = _fp_pool.diversify_profiles_hardware(
+        store.profiles,
+        force_duplicates=bool(force_duplicates),
+        force_all=bool(force_all),
+        include_params=bool(include_params),
+        target_ids=targets,
+    )
+    if result.get("updated", 0) > 0:
+        store.save()
+    return {"ok": True, **result}
 
 
 def clear_stale_errors(store: ProfileStore) -> int:

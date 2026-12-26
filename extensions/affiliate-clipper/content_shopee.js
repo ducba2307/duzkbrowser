@@ -678,7 +678,7 @@
     var btnEl = document.getElementById("ac-send-batch");
     if (countEl) countEl.textContent = selected.length + " đã tích";
     if (btnEl && !btnEl.classList.contains("ac-btn-sent")) {
-      btnEl.textContent = "🚀 Sản Xuất Ngay (" + selected.length + " SP đã tích)";
+      btnEl.textContent = "💾 Lưu SP đã tích (" + selected.length + " SP)";
     }
     syncBasketToStorage(selected);
   }

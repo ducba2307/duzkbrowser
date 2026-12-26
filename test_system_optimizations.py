@@ -177,8 +177,15 @@ class TestStandaloneProxySafetyAndLedgerPerformance(unittest.TestCase):
         self.assertIn("browser_downloads", tool_names)
         self.assertIn("build_sticky_proxy", tool_names)
         self.assertIn("media_intake_ytdlp", tool_names)
-        self.assertEqual(len(tool_names), 46)
-        self.assertEqual(len(srv._tools), 46)
+        self.assertIn("browser_highlight_refs", tool_names)
+        self.assertIn("browser_record_actions", tool_names)
+        self.assertIn("run_cookie_robot", tool_names)
+        self.assertIn("manage_schedules", tool_names)
+        self.assertIn("get_channel_insights", tool_names)
+        self.assertIn("install_mcp_config", tool_names)
+        self.assertIn("diversify_fingerprints", tool_names)
+        self.assertEqual(len(tool_names), 53)
+        self.assertEqual(len(srv._tools), 53)
 
     def test_api_v2_new_parity_routes(self) -> None:
         srv = api_server.LocalAPIServer(
@@ -186,6 +193,7 @@ class TestStandaloneProxySafetyAndLedgerPerformance(unittest.TestCase):
             port=0,
             auth_token="tok",
             on_sync_platforms=lambda body: {"ok": True, "updated": 3},
+            on_diversify_fingerprints=lambda body: {"ok": True, "updated": 2, "filled_missing": 1, "repaired_duplicates": 1},
             on_clean_caches=lambda body: {"ok": True, "dry_run": bool(body.get("dry_run")), "reclaimed_mb": 12.5},
             on_analytics_summary=lambda: {"ok": True, "count": 0, "channels": []},
             on_analytics_history=lambda q: {"ok": True, "count": 0, "snapshots": [], "limit": q.get("limit")},
@@ -208,6 +216,7 @@ class TestStandaloneProxySafetyAndLedgerPerformance(unittest.TestCase):
                     return resp.status, json.loads(resp.read().decode("utf-8"))
 
             self.assertEqual(call("POST", "/api/v2/profiles/sync-platforms", {})[1]["updated"], 3)
+            self.assertEqual(call("POST", "/api/v2/profiles/diversify-fingerprints", {})[1]["updated"], 2)
             self.assertEqual(call("POST", "/api/v2/maintenance/clean-caches", {"dry_run": True})[1]["reclaimed_mb"], 12.5)
             self.assertTrue(call("GET", "/api/v2/analytics/summary")[1]["ok"])
             self.assertEqual(call("GET", "/api/v2/analytics/history?limit=10")[1]["limit"], "10")
