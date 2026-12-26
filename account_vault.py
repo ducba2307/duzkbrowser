@@ -138,12 +138,16 @@ def apply_account_fields(
     profile: dict,
     fields: dict,
     encrypt_fn: Callable[[str], str] | None = None,
+    *,
+    partial: bool = False,
 ) -> dict:
     """Populate social account fields on ``profile`` and optionally encrypt secrets.
 
     ``encrypt_fn`` defaults to pass-through when ``None``. Existing secret values
     on ``profile`` are preserved untouched if omitted from ``fields``; provided
     secret values are encrypted only when non-empty and not already encrypted.
+    Use ``partial=True`` when ``profile`` is a patch: omitted fields are then left
+    out entirely, so merging the patch cannot blank stored credentials.
     """
     if not isinstance(profile, dict):
         raise TypeError("profile phải là dict.")
@@ -152,8 +156,9 @@ def apply_account_fields(
     if not isinstance(fields, dict):
         raise TypeError("fields phải là dict.")
 
-    for key in ACCOUNT_FIELDS:
-        profile.setdefault(key, "")
+    if not partial:
+        for key in ACCOUNT_FIELDS:
+            profile.setdefault(key, "")
 
     for key in _METADATA_FIELDS:
         if key in fields:

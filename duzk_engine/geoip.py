@@ -228,11 +228,13 @@ def _download_geoip_db(dest: Path) -> None:
 
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp_fd, tmp_name = tempfile.mkstemp(dir=dest.parent, suffix=".tmp")
+    # Close now: if the request fails, Windows cannot delete a file that is still open.
+    os.close(tmp_fd)
     tmp_path = Path(tmp_name)
     try:
         with httpx.stream("GET", GEOIP_DB_URL, follow_redirects=True, timeout=300.0) as resp:
             resp.raise_for_status()
-            with os.fdopen(tmp_fd, "wb") as fh:
+            with tmp_path.open("wb") as fh:
                 for chunk in resp.iter_bytes(chunk_size=65_536):
                     fh.write(chunk)
         os.replace(tmp_path, dest)

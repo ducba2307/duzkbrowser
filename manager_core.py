@@ -86,7 +86,9 @@ def _resolve_cloak_source(app_root: Path) -> Path:
 APP_ROOT = _resolve_app_root()
 EXTENSIONS_ROOT = APP_ROOT / "extensions"
 COOKIES_EXTENSION_DIR = EXTENSIONS_ROOT / "cookies-manager"
-URBAN_GUARD_EXTENSION_DIR = EXTENSIONS_ROOT / "almalgbpmcfpdaopimbdchdliminoign"
+# "Urban Browser Guard" (Urban VPN) used to be bundled and attached to every profile.
+# It reads all pages and was publicly reported for harvesting AI chats: never load it.
+BLOCKED_EXTENSION_IDS = frozenset({"almalgbpmcfpdaopimbdchdliminoign"})
 DATA_ROOT = APP_ROOT / "data"
 PROFILE_ROOT = DATA_ROOT / "profiles"
 TRASH_ROOT = DATA_ROOT / "trash"
@@ -311,6 +313,21 @@ def normalize_url(value: str) -> str:
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError("Địa chỉ trang bắt đầu không hợp lệ.")
     return value
+
+
+def safe_launch_urls(values: list | None) -> list[str]:
+    """Keep only http(s)/about:blank URLs so a stored value cannot become a Chromium flag."""
+    urls: list[str] = []
+    for value in values or []:
+        text = str(value or "").strip()
+        if not text:
+            continue
+        if text.lower() == "about:blank":
+            urls.append("about:blank")
+            continue
+        with suppress(ValueError):
+            urls.append(normalize_url(text))
+    return urls or [DEFAULT_HOME]
 
 
 def normalize_proxy_server(value: str) -> str:
@@ -559,11 +576,22 @@ def secure_browser_args(
 
 
 def default_extension_paths() -> list[str]:
-    paths: list[str] = []
-    for ext_dir in (COOKIES_EXTENSION_DIR, URBAN_GUARD_EXTENSION_DIR):
-        if ext_dir.is_dir():
-            paths.append(str(ext_dir))
-    return paths
+    return [str(COOKIES_EXTENSION_DIR)] if COOKIES_EXTENSION_DIR.is_dir() else []
+
+
+def is_blocked_extension(path: str | Path) -> bool:
+    """Match a blocked extension ID in any path segment (Windows or POSIX separators)."""
+    parts = re.split(r"[\\/]+", str(path).lower())
+    return any(part in BLOCKED_EXTENSION_IDS for part in parts)
+
+
+def launch_extension_paths(profile: dict) -> list[str]:
+    """Return the profile's existing extension folders, excluding blocked ones."""
+    return [
+        str(Path(path))
+        for path in (profile.get("extensions") or [])
+        if path and not is_blocked_extension(path) and Path(path).is_dir()
+    ]
 
 
 def attach_cookies_extension_to_profiles(store: "ProfileStore") -> int:
@@ -842,6 +870,11 @@ class ProfileStore(JsonStore):
                 profile["fingerprint_seed"] = seed
                 changed = True
             seen_seeds.add(seed)
+            extensions = profile.get("extensions") or []
+            allowed = [path for path in extensions if not is_blocked_extension(path)]
+            if len(allowed) != len(extensions):
+                profile["extensions"] = allowed
+                changed = True
             if isinstance(profile.get("tags"), str):
                 profile["tags"] = [tag.strip() for tag in profile["tags"].split(",") if tag.strip()]
                 changed = True
@@ -3001,7 +3034,9 @@ def safe_browser_update(
 ) -> dict:
     if info_getter is None:
         info_getter = resolve_browser_binary
+    engine_config_before: dict | None = None
     if updater is None:
+        engine_config_before = duzk_engine.load_engine_config(DATA_ROOT)
         adapter = duzk_engine.FingerprintChromiumAdapter()
 
         def _github_updater() -> str:
@@ -3012,7 +3047,9 @@ def safe_browser_update(
             current = info_getter()
             if current.get("kind") == adapter.kind and current.get("version") == latest.version:
                 return ""
-            install = adapter.install_release(latest, cache_root=cache_root)
+            install = adapter.install_release(
+                latest, cache_root=cache_root, require_sha256=True
+            )
             duzk_engine.save_engine_config(
                 {"preferred_kind": install.kind, "preferred_version": install.version},
                 DATA_ROOT,
@@ -3039,6 +3076,7 @@ def safe_browser_update(
         },
         "after": {},
         "markers_before": capture_browser_markers(cache_root, platform_tag),
+        "engine_config_before": engine_config_before,
         "validation": {},
         "error": "",
     }
@@ -3070,6 +3108,8 @@ def safe_browser_update(
         return record
     except Exception as exc:
         restore_browser_markers(record["markers_before"], cache_root, platform_tag)
+        if engine_config_before is not None:
+            duzk_engine.save_engine_config(engine_config_before, DATA_ROOT)
         record["status"] = "rolled_back"
         record["error"] = str(exc)
         _write_browser_update_record(record, record_path)
@@ -3099,6 +3139,9 @@ def rollback_browser_update(
         cache_root,
         platform_tag,
     )
+    engine_config = record.get("engine_config_before")
+    if isinstance(engine_config, dict):
+        duzk_engine.save_engine_config(engine_config, DATA_ROOT)
     record["status"] = "manual_rollback"
     record["rolled_back_at"] = datetime.now().isoformat(timespec="seconds")
     record["rollback_validation"] = validation

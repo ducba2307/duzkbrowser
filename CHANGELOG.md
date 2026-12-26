@@ -1,5 +1,19 @@
 # Changelog
 
+## Chưa phát hành
+
+- **Tính năng**: Mục "FB · IG · Threads" soạn bài, đăng ngay hoặc hẹn giờ lên Facebook Page, Instagram và Threads qua API chính thức của Meta; viết caption bằng Muse; trang Kết nối ghi rõ cần gì và cách lấy.
+- **Affiliate**: Bài có link affiliate tự gắn UTM/Sub-ID theo nền tảng và dòng công khai tiếp thị liên kết.
+- **Giao diện**: Mặc định nền sáng, tăng độ tương phản chữ và nút.
+- **Nền tảng**: App và MCP server chỉ chạy trên Windows.
+- **Bảo mật**: Gỡ extension đóng gói sẵn "Urban Browser Guard" và chặn nạp lại từ hồ sơ cũ.
+- **Bảo mật**: Khóa PIN áp dụng cho xem mật khẩu/2FA, OTP, sửa và xóa hồ sơ qua API/MCP; không trả hoặc nhận `pin_hash` khi xem/sửa.
+- **Bảo mật**: Local API kiểm tra `Host`, giới hạn body 32 MB và đóng kết nối sau phản hồi lỗi; URL khởi động không thể trở thành cờ Chromium.
+- **Bảo mật**: Cập nhật engine bắt buộc có SHA-256.
+- **Sửa lỗi**: PATCH hồ sơ (và quét tài khoản `deep_cdp`) không còn xóa trắng mật khẩu, 2FA và email đã lưu.
+- **Sửa lỗi**: Affiliate Clipper không còn bị từ chối 403 do Origin `chrome-extension://`.
+- **Sửa lỗi**: Cập nhật engine thất bại hoặc rollback khôi phục đúng engine đã chọn; workflow bị bỏ bước không còn báo thành công; tải GeoIP lỗi không để lại file tạm bị khóa trên Windows.
+
 ## 7.0.0 — 2026-12-26
 
 - **Tách lõi độc lập `duzk_engine` (Keyless)**: Loại bỏ hoàn toàn phụ thuộc runtime/key bên thứ 3; hỗ trợ chuyển đổi đa engine (`CloakLegacy146Adapter` và `FingerprintChromiumAdapter` tải GitHub release kèm kiểm tra SHA-256 & Zip-Slip), chuẩn hóa humanize nội bộ (`duzk_engine/human/`), fail-closed proxy/GeoIP và khóa phiên riêng.

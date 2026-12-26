@@ -34,6 +34,8 @@ hiddenimports = [
     'mcp_config_writer',
     'dialogs_creator',
     'dialogs_integrations',
+    'dialogs_social',
+    'social_publish',
 ]
 hiddenimports += collect_submodules('duzk_engine')
 

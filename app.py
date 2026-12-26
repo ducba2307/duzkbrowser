@@ -48,6 +48,7 @@ import fingerprint_pool
 import manager_core as core
 import mcp_config_writer
 import sync_core
+import social_publish
 import synchronizer
 import team_core as team
 import ui_components
@@ -4518,6 +4519,7 @@ from dialogs_integrations import ExtensionLibraryDialog
 
 
 from dialogs_creator import ContentAffiliateDialog, WarmupQueueDialog
+from dialogs_social import SocialHubDialog
 
 
 class FingerprintReportDialog(tk.Toplevel):
@@ -4775,8 +4777,9 @@ class BrowserWorker(threading.Thread):
         core.sync_profile_bookmarks(folder, self.profile.get("bookmarks") or None)
         locale = self.profile.get("locale") or "vi-VN"
         timezone = self.profile.get("timezone") or "Asia/Ho_Chi_Minh"
-        urls = [self.profile.get("home_url") or core.DEFAULT_HOME]
-        urls.extend(self.profile.get("start_pages", []))
+        urls = core.safe_launch_urls(
+            [self.profile.get("home_url"), *(self.profile.get("start_pages") or [])]
+        )
         adapter = duzk_engine.get_adapter(str(info.get("kind") or duzk_engine.DEFAULT_ENGINE_KIND))
         command = [
             str(binary),
@@ -4794,11 +4797,7 @@ class BrowserWorker(threading.Thread):
                 f"--remote-debugging-port={self.debug_port}",
                 "--remote-debugging-address=127.0.0.1",
             ])
-        extension_paths = [
-            str(Path(path))
-            for path in self.profile.get("extensions", [])
-            if Path(path).is_dir()
-        ]
+        extension_paths = core.launch_extension_paths(self.profile)
         if extension_paths:
             joined = ",".join(extension_paths)
             command.extend([f"--disable-extensions-except={joined}", f"--load-extension={joined}"])
@@ -4879,27 +4878,45 @@ class BrowserWorker(threading.Thread):
                         continue
                     except Exception as exc:
                         self.events.put(("log", profile_id, f"CDP workflow fallback ({exc})"))
+                completed = 0
+                skipped: list[str] = []
                 for step in wf_steps:
                     if self.stop_event.is_set():
                         break
                     action = step.get("action")
                     if action in ("goto", "open_url"):
-                        url = workflow_core.substitute_variables(step["url"], wf_vars)
+                        try:
+                            url = core.normalize_url(
+                                workflow_core.substitute_variables(step["url"], wf_vars)
+                            )
+                        except ValueError as exc:
+                            skipped.append(str(action))
+                            self.events.put(("log", profile_id, f"Bỏ qua URL không hợp lệ: {exc}"))
+                            continue
                         subprocess.run(
                             [str(binary), f"--user-data-dir={folder}", url],
                             creationflags=creationflags,
                             timeout=15,
                             check=False,
                         )
+                        completed += 1
                     elif action == "wait":
                         self.stop_event.wait(min(60.0, float(step.get("seconds", 3))))
+                        completed += 1
                     else:
+                        skipped.append(str(action))
                         self.events.put(
                             ("log", profile_id, f"Bỏ qua bước '{action}' (cần debug_port CDP hoặc Playwright).")
                         )
                 if result_box is not None:
-                    result_box.setdefault("ok", True)
-                    result_box.setdefault("completed", len(wf_steps))
+                    all_done = completed == len(wf_steps)
+                    result_box.setdefault("ok", all_done)
+                    result_box.setdefault("completed", completed)
+                    if not all_done:
+                        result_box.setdefault(
+                            "error",
+                            "Không chạy được bước: " + ", ".join(skipped) if skipped else "Quy trình bị dừng",
+                        )
                     result_box.setdefault("total", len(wf_steps))
                     result_box["logs"] = wf_logs
                 if done_event is not None:
@@ -4941,11 +4958,7 @@ class BrowserWorker(threading.Thread):
             auto_geo = bool(proxy and self.profile.get("auto_geo", True))
             locale = None if auto_geo else self.profile.get("locale") or "vi-VN"
             timezone = None if auto_geo else self.profile.get("timezone") or "Asia/Ho_Chi_Minh"
-            extension_paths = [
-                path
-                for path in self.profile.get("extensions", [])
-                if Path(path).is_dir()
-            ]
+            extension_paths = core.launch_extension_paths(self.profile)
             extra_args = list(core.secure_browser_args(self.profile["fingerprint_seed"], self.profile))
             if self.debug_port:
                 extra_args.extend([
@@ -4989,8 +5002,9 @@ class BrowserWorker(threading.Thread):
                     },
                 )
             )
-            urls = [self.profile.get("home_url") or core.DEFAULT_HOME]
-            urls.extend(self.profile.get("start_pages", []))
+            urls = core.safe_launch_urls(
+                [self.profile.get("home_url"), *(self.profile.get("start_pages") or [])]
+            )
             for index, url in enumerate(urls):
                 target = page if index == 0 else context.new_page()
                 try:
@@ -5170,6 +5184,8 @@ class CloakManager(tk.Tk):
         self._schedule_lock = threading.Lock()
         self._running_schedule_ids: set[str] = set()
         self.after(15000, self._poll_warmup_schedule)
+        self.social_service: social_publish.SocialService | None = None
+        self.after(5000, self._poll_social_queue)
 
     def _maybe_autostart_api(self) -> None:
         if self.closing or self._destroyed:
@@ -5218,6 +5234,7 @@ class CloakManager(tk.Tk):
             {"key": "workflow", "label": "Quy trình", "icon": "⚡", "section": "Tự động hóa"},
             {"key": "warmup_queue", "label": "Nuôi nick (Queue)", "icon": "🔥", "section": "Tự động hóa"},
             {"key": "content_hub", "label": "Content & Affiliate", "icon": "📝", "section": "Tự động hóa"},
+            {"key": "social_hub", "label": "FB · IG · Threads", "icon": "📣", "section": "Tự động hóa"},
             {"key": "backup", "label": "Sao lưu", "icon": "💾", "section": "Hệ thống"},
             {"key": "cloud_sync", "label": "Đồng bộ E2E", "icon": "☁️", "section": "Hệ thống"},
             {"key": "snapshots", "label": "Snapshots", "icon": "📸", "section": "Hệ thống"},
@@ -5566,6 +5583,7 @@ class CloakManager(tk.Tk):
             "workflow": self._safe_workflow,
             "warmup_queue": self._open_warmup_queue,
             "content_hub": self._open_content_hub,
+            "social_hub": self._open_social_hub,
             "backup": self._backup_center,
             "cloud_sync": self._open_cloud_sync,
             "snapshots": self._snapshots,
@@ -6677,6 +6695,10 @@ class CloakManager(tk.Tk):
 
         return self._run_on_ui_thread(_collect)
 
+    @staticmethod
+    def _api_pin_blocked(profile: dict) -> bool:
+        return bool(profile.get("pin_hash")) and not core.load_api_config().get("allow_pin_locked", False)
+
     def _api_get_profile(self, profile_id: str) -> dict | None:
         def _get() -> dict | None:
             profile = self.store.get(profile_id)
@@ -6685,7 +6707,14 @@ class CloakManager(tk.Tk):
             worker = self.workers.get(profile_id)
             running = bool(worker and worker.is_alive())
             data = dict(profile)
-            secrets = account_vault.read_account_secrets(profile, decrypt_fn=_safe_unprotect_secret)
+            data.pop("pin_hash", None)
+            locked = self._api_pin_blocked(profile)
+            data["secrets_locked"] = locked
+            secrets = (
+                {}
+                if locked
+                else account_vault.read_account_secrets(profile, decrypt_fn=_safe_unprotect_secret)
+            )
             data["account_password"] = secrets.get("account_password", "")
             data["account_2fa_secret"] = secrets.get("account_2fa_secret", "")
             return {
@@ -6721,15 +6750,18 @@ class CloakManager(tk.Tk):
             existing = self.store.get(profile_id)
             if not existing:
                 return {"ok": False, "status_code": 404, "error": f"Profile '{profile_id}' not found"}
+            if self._api_pin_blocked(existing):
+                return {"ok": False, "status_code": 403, "error": "Profile is PIN-locked and API access is disabled"}
             patch = dict(payload or {})
-            patch.pop("id", None)
-            patch.pop("fingerprint_seed", None)
-            account_vault.apply_account_fields(patch, patch, encrypt_fn=core.protect_secret)
+            for protected in ("id", "fingerprint_seed", "pin_hash"):
+                patch.pop(protected, None)
+            account_vault.apply_account_fields(patch, patch, encrypt_fn=core.protect_secret, partial=True)
             patch["id"] = profile_id
             updated = self.store.upsert(patch)
             self._refresh(profile_id)
             self._update_inspector()
             out = dict(updated)
+            out.pop("pin_hash", None)
             secrets = account_vault.read_account_secrets(updated, decrypt_fn=_safe_unprotect_secret)
             out["account_password"] = secrets.get("account_password", "")
             out["account_2fa_secret"] = secrets.get("account_2fa_secret", "")
@@ -6742,6 +6774,8 @@ class CloakManager(tk.Tk):
             profile = self.store.get(profile_id)
             if not profile:
                 return None, None
+            if self._api_pin_blocked(profile):
+                raise api_server.APIError("Profile is PIN-locked and API access is disabled", 403)
             worker = self.workers.get(profile_id)
             if worker and worker.is_alive():
                 worker.stop()
@@ -6798,6 +6832,8 @@ class CloakManager(tk.Tk):
             profile = self.store.get(profile_id)
             if not profile:
                 return {"ok": False, "status_code": 404, "error": f"Profile '{profile_id}' not found"}
+            if self._api_pin_blocked(profile):
+                return {"ok": False, "status_code": 403, "error": "Profile is PIN-locked and API access is disabled"}
             secrets = account_vault.read_account_secrets(profile, decrypt_fn=_safe_unprotect_secret)
             secret = secrets.get("account_2fa_secret", "").strip()
             if not secret:
@@ -7672,6 +7708,46 @@ class CloakManager(tk.Tk):
             workers=self.workers,
             open_profile_fn=self._open_profile,
         )
+
+    def _get_social_service(self) -> social_publish.SocialService:
+        """One shared service, so the window and the scheduler never publish the same post twice."""
+        if self.social_service is None:
+            store = social_publish.SocialStore(
+                core.DATA_ROOT / "social.json", core.protect_secret, core.unprotect_secret
+            )
+            self.social_service = social_publish.SocialService(store)
+        return self.social_service
+
+    def _poll_social_queue(self) -> None:
+        if self.closing or self._destroyed:
+            return
+        try:
+            if (core.DATA_ROOT / "social.json").exists():
+                self._get_social_service().kick()
+        except Exception as exc:
+            core.audit("social.queue_error", detail=str(exc), status="error")
+        self.after(30000, self._poll_social_queue)
+
+    def _open_social_hub(self) -> None:
+        # Publishing under the business's accounts needs more than read access.
+        if not self._require("profile.edit"):
+            return
+        try:
+            service = self._get_social_service()
+            links = content_affiliate.AffiliateLinkStore(core.DATA_ROOT / "affiliate_links.json").list_items()
+        except (OSError, ValueError, KeyError) as exc:
+            messagebox.showerror("Không mở được", f"Không đọc được dữ liệu đã lưu: {exc}", parent=self)
+            return
+
+        def track_url(link: dict, platform: str) -> str:
+            return content_affiliate.build_tracked_affiliate_url(
+                link["base_url"],
+                utm_source=platform,
+                utm_campaign=link.get("default_utm_campaign") or "",
+                sub_id=platform,
+            )
+
+        SocialHubDialog(self, service, self.theme_manager, links=links, track_url=track_url)
 
     def _open_warmup_queue(self) -> None:
         if not self._require("profile.open"):
@@ -10449,6 +10525,9 @@ def run_install_mcp_cli(
 
 
 def main() -> int:
+    if os.name != "nt":
+        print("DuzkBrowser Manager chỉ hỗ trợ Windows 10/11.", file=sys.stderr)
+        return 2
     parser = argparse.ArgumentParser(description=APP_NAME)
     parser.add_argument("--smoke-test", action="store_true")
     parser.add_argument("--backup-smoke-test", action="store_true")

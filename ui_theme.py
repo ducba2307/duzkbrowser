@@ -12,7 +12,7 @@ from tkinter import ttk
 from typing import Any
 
 
-DEFAULT_MODE = "dark"
+DEFAULT_MODE = "light"
 VALID_MODES = ("dark", "light")
 DEFAULT_PREFS_PATH = Path(__file__).resolve().parent / "data" / "ui-theme.json"
 
@@ -37,23 +37,23 @@ DARK_PALETTE: dict[str, str] = {
 }
 
 LIGHT_PALETTE: dict[str, str] = {
-    "bg": "#E8EEF4",
-    "surface": "#F3F6FA",
-    "sidebar": "#DFE7EF",
-    "muted": "#D6E0EB",
-    "border": "#C2CDD9",
+    "bg": "#F5F8FC",
+    "surface": "#FFFFFF",
+    "sidebar": "#FFFFFF",
+    "muted": "#E9EFF7",
+    "border": "#D3DDE9",
     "fg": "#0F172A",
-    "muted_fg": "#475569",
-    "accent": "#16A34A",
-    "accent_hover": "#15803D",
+    "muted_fg": "#526077",
+    "accent": "#15803D",
+    "accent_hover": "#166534",
     "primary": "#2563EB",
     "primary_hover": "#1D4ED8",
     "danger": "#DC2626",
     "danger_hover": "#B91C1C",
-    "success": "#059669",
-    "warning": "#D97706",
-    "selection": "#CBDDF6",
-    "stripe": "#ECF1F7",
+    "success": "#047857",
+    "warning": "#B45309",
+    "selection": "#DCE9FF",
+    "stripe": "#F8FAFD",
 }
 
 PALETTES: dict[str, dict[str, str]] = {
@@ -527,6 +527,10 @@ class ThemeManager:
                 indicatorcolor=[("selected", p["primary"]), ("disabled", p["muted"])],
                 foreground=[("disabled", p["muted_fg"])],
             )
+
+            # Same controls placed on a card instead of the window background.
+            style.configure(f"Card.{choice_style}", background=p["surface"])
+            style.map(f"Card.{choice_style}", background=[("active", p["surface"])])
 
         # Labelframe & Separator
         style.configure(

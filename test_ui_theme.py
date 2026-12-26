@@ -79,16 +79,16 @@ class PaletteAndModeTests(unittest.TestCase):
         self.assertEqual(set(ui_theme.LIGHT_PALETTE.keys()), EXPECTED_PALETTE_KEYS)
         self.assertEqual(ui_theme.DARK_PALETTE["bg"], "#020617")
         self.assertEqual(ui_theme.DARK_PALETTE["surface"], "#0E1223")
-        self.assertEqual(ui_theme.LIGHT_PALETTE["bg"], "#E8EEF4")
-        self.assertEqual(ui_theme.LIGHT_PALETTE["surface"], "#F3F6FA")
+        self.assertEqual(ui_theme.LIGHT_PALETTE["bg"], "#F5F8FC")
+        self.assertEqual(ui_theme.LIGHT_PALETTE["surface"], "#FFFFFF")
 
     def test_default_mode_and_palette_copy(self) -> None:
         tm = ui_theme.ThemeManager()
-        self.assertEqual(tm.mode, "dark")
+        self.assertEqual(tm.mode, "light")
         p = tm.palette
-        self.assertEqual(p, ui_theme.DARK_PALETTE)
+        self.assertEqual(p, ui_theme.LIGHT_PALETTE)
         p["bg"] = "#000000"
-        self.assertEqual(tm.palette["bg"], "#020617")
+        self.assertEqual(tm.palette["bg"], "#F5F8FC")
 
     def test_set_mode_and_invalid_mode(self) -> None:
         tm = ui_theme.ThemeManager(mode="light")
@@ -104,7 +104,7 @@ class PaletteAndModeTests(unittest.TestCase):
             ui_theme.ThemeManager(mode="invalid")
 
     def test_toggle_without_root(self) -> None:
-        tm = ui_theme.ThemeManager()
+        tm = ui_theme.ThemeManager(mode="dark")
         self.assertEqual(tm.toggle(None), "light")
         self.assertEqual(tm.mode, "light")
         self.assertEqual(tm.toggle(None), "dark")

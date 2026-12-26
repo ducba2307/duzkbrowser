@@ -234,13 +234,10 @@ class StandaloneBrowserManager:
         port = int(debug_port) if debug_port else api_server.find_free_port()
         locale = profile.get("locale") or "vi-VN"
         timezone = profile.get("timezone") or "Asia/Ho_Chi_Minh"
-        urls = [start_url] if start_url else [profile.get("home_url") or core.DEFAULT_HOME, *(profile.get("start_pages") or [])]
-        urls = [str(u).strip() for u in urls if str(u or "").strip()]
-        extension_paths = [
-            str(Path(path))
-            for path in (profile.get("extensions") or [])
-            if Path(path).is_dir()
-        ]
+        urls = core.safe_launch_urls(
+            [start_url] if start_url else [profile.get("home_url"), *(profile.get("start_pages") or [])]
+        )
+        extension_paths = core.launch_extension_paths(profile)
 
         # Authenticated proxy requires Playwright/duzk_engine context to inject creds safely
         proxy_parsed = urllib.parse.urlparse(proxy) if proxy else None
@@ -1270,6 +1267,14 @@ class HybridBackend:
         token = str(cfg.get("token") or "").strip()
         return f"http://127.0.0.1:{port}", token
 
+    def _pin_blocked(self, profile: dict[str, Any]) -> bool:
+        return bool(profile.get("pin_hash")) and not self._load_api_config().get("allow_pin_locked", False)
+
+    def _require_unlocked(self, profile: dict[str, Any] | None) -> None:
+        """Apply the GUI's PIN policy when MCP works directly on the stores."""
+        if profile and self._pin_blocked(profile):
+            raise PermissionError("Hồ sơ đang khóa PIN và chưa cho phép truy cập qua API/MCP.")
+
     def _api_request(
         self,
         method: str,
@@ -1430,10 +1435,17 @@ class HybridBackend:
             raise KeyError(f"Profile '{pid}' not found")
         running = self.browser_manager.is_running(pid)
         port, ws = self.browser_manager.get_connection(pid)
+        locked = self._pin_blocked(profile)
+        detail = _serialize_profile_for_mcp(profile, include_secrets=not locked)
+        detail.pop("pin_hash", None)
+        detail["secrets_locked"] = locked
+        if locked:
+            detail["account_password"] = ""
+            detail["account_2fa_secret"] = ""
         return {
             "ok": True,
             "mode": "standalone",
-            "profile": _serialize_profile_for_mcp(profile, include_secrets=True),
+            "profile": detail,
             "running": running,
             "debug_port": port,
             "debug_address": f"127.0.0.1:{port}" if port else None,
@@ -1487,10 +1499,11 @@ class HybridBackend:
         existing = store.get(pid)
         if not existing:
             raise KeyError(f"Profile '{pid}' not found")
+        self._require_unlocked(existing)
         patch = dict(fields)
-        patch.pop("id", None)
-        patch.pop("fingerprint_seed", None)
-        account_vault.apply_account_fields(patch, patch, encrypt_fn=core.protect_secret)
+        for protected in ("id", "fingerprint_seed", "pin_hash"):
+            patch.pop(protected, None)
+        account_vault.apply_account_fields(patch, patch, encrypt_fn=core.protect_secret, partial=True)
         patch["id"] = pid
         updated = store.upsert(patch)
         return {"ok": True, "mode": "standalone", "profile": _serialize_profile_for_mcp(updated, include_secrets=True)}
@@ -1516,11 +1529,12 @@ class HybridBackend:
             q = "?permanent=1" if permanent else ""
             return self._api_request("DELETE", f"/api/v2/profiles/{urllib.parse.quote(pid)}{q}", timeout=15.0)
         store = self._profile_store_factory()
-        if self.browser_manager.is_running(pid):
-            self.browser_manager.stop(pid)
         profile = store.get(pid)
         if not profile:
             raise KeyError(f"Profile '{pid}' not found")
+        self._require_unlocked(profile)
+        if self.browser_manager.is_running(pid):
+            self.browser_manager.stop(pid)
         trash_path = ""
         if permanent:
             folder = core.profile_folder(pid)
@@ -1540,6 +1554,7 @@ class HybridBackend:
         profile = store.get(pid)
         if not profile:
             raise KeyError(f"Profile '{pid}' not found")
+        self._require_unlocked(profile)
         secrets = account_vault.read_account_secrets(profile, decrypt_fn=_safe_unprotect)
         secret = secrets.get("account_2fa_secret", "").strip()
         if not secret:
@@ -1614,6 +1629,7 @@ class HybridBackend:
         profile = store.get(pid)
         if not profile:
             raise KeyError(f"Profile '{pid}' not found")
+        self._require_unlocked(profile)
         proxy_item = None
         if profile.get("proxy_id"):
             pstore = self._proxy_store_factory()
@@ -1669,6 +1685,7 @@ class HybridBackend:
         pid = self.resolve_profile_id(profile_ref)
         if self.gui_api_available():
             return self._api_request("GET", f"/api/v1/profiles/{urllib.parse.quote(pid)}/cookies", timeout=25.0)
+        self._require_unlocked(self._profile_store_factory().get(pid))
         port, _ = self.browser_manager.get_connection(pid)
         if port:
             cookies = core.export_profile_cookies_cdp(port)
@@ -1686,6 +1703,7 @@ class HybridBackend:
             body = {"raw": raw} if raw else {"cookies": cookies or []}
             return self._api_request("POST", f"/api/v1/profiles/{urllib.parse.quote(pid)}/cookies", body=body, timeout=25.0)
         raw_text = raw if raw else json.dumps(cookies or [])
+        self._require_unlocked(self._profile_store_factory().get(pid))
         port, _ = self.browser_manager.get_connection(pid)
         if port:
             res = core.import_profile_cookies_cdp(port, raw_text)
@@ -4805,6 +4823,9 @@ def build_mcp_client_config(
 
 
 def main(argv: list[str] | None = None) -> int:
+    if os.name != "nt":
+        print("DuzkBrowser Manager chỉ hỗ trợ Windows 10/11.", file=sys.stderr)
+        return 2
     core.ensure_dirs()
     server = McpStdioServer()
     return server.serve_stdio()

@@ -21,7 +21,24 @@
 - **MCP Server (53 tools)** ([cloak_mcp_server.py](cloak_mcp_server.py)): Hỗ trợ cả `stdio` (`python app.py --mcp` / `CloakBrowserManager.exe --mcp`) và Streamable HTTP (`POST /mcp`, tương thích spec `2025-06-18` / `2026-07-28`), MCP Resources, 5 Prompts, ARIA `[eN]` snapshots, highlight refs, live CDP action recorder, 1-click cài cấu hình MCP cho Antigravity / Cursor / Claude Desktop / Claude Code (`mcp_config_writer.py`).
 - **Local REST API v1/v2** ([api_server.py](api_server.py)): Xác thực Bearer Token, đối xứng 100% schema (`GET /api/v2/schema`), hỗ trợ đầy đủ CRUD hồ sơ, OTP 2FA, cookies, proxy sticky, sync platform, `POST /api/v2/profiles/diversify-fingerprints`, schedules, analytics và campaign runner.
 
+### 4. Đăng bài Facebook Page, Instagram, Threads và viết bài bằng Muse
+Mở **FB · IG · Threads** ở menu trái. Tab **Kết nối** hướng dẫn từng bước và có sẵn link tới trang cần mở.
+
+| Kết nối | Cần có | Lấy ở đâu |
+| --- | --- | --- |
+| Facebook Page | App ID, App secret, User access token | [Meta for Developers](https://developers.facebook.com/apps), [Graph API Explorer](https://developers.facebook.com/tools/explorer) |
+| Instagram (Business/Creator) | Access token | App Meta > Instagram > API setup with Instagram business login |
+| Threads | Threads app ID, Threads app secret, Redirect URI https | App Meta > Use cases > Access the Threads API > Settings |
+| Muse (tùy chọn, có tính phí) | API key bắt đầu bằng `LLM_` | [dev.meta.ai](https://dev.meta.ai/) > API keys |
+
+- Ảnh và video phải có link `https://` công khai vì Meta tự tải file. Facebook hiện hỗ trợ chữ, link và ảnh.
+- Bài hẹn giờ chỉ được đăng khi app đang mở. Bài trễ quá 6 giờ không tự đăng.
+- Khi mất kết nối lúc đang đăng, bài chuyển sang **Cần kiểm tra** và không tự đăng lại để tránh trùng.
+- Token được mã hóa bằng Windows DPAPI trong `data/social.json`; App secret không được lưu.
+
 ## Cài đặt từ mã nguồn
+
+Yêu cầu Windows 10/11. App không chạy trên macOS hoặc Linux.
 
 ```powershell
 python -m venv .venv

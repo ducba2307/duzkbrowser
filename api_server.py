@@ -21,6 +21,8 @@ API_VERSION = "1.0"
 API_V2_VERSION = "2.0"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 19995
+MAX_BODY_BYTES = 32 * 1024 * 1024
+_EXTENSION_ORIGIN_RE = re.compile(r"chrome-extension://[a-p]{32}")
 
 ListCallback = Callable[[], list[dict[str, Any]] | dict[str, Any]]
 StartCallback = Callable[[str, dict[str, Any]], dict[str, Any]]
@@ -296,8 +298,13 @@ class PairingCodeStore:
 
 
 def is_allowed_origin(origin: str | None) -> bool:
-    """Allow only loopback localhost/127.0.0.1/::1 origins."""
+    """Allow loopback origins and browser extensions (the Affiliate Clipper).
+
+    Extensions still need the Bearer token, or a one-time PIN to pair.
+    """
     if not origin:
+        return True
+    if _EXTENSION_ORIGIN_RE.fullmatch(origin.strip()):
         return True
     try:
         parsed = urlparse(origin.strip())
@@ -307,6 +314,17 @@ def is_allowed_origin(origin: str | None) -> bool:
         return False
     host = (parsed.hostname or "").lower()
     return host in ("localhost", "127.0.0.1", "::1")
+
+
+def is_loopback_host_header(host: str | None) -> bool:
+    """Reject foreign Host names, which indicate DNS rebinding from a web page."""
+    if not host:
+        return True
+    try:
+        name = (urlparse(f"//{host.strip()}").hostname or "").lower()
+    except ValueError:
+        return False
+    return name in ("localhost", "127.0.0.1", "::1")
 
 
 class APIError(Exception):
@@ -382,24 +400,29 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self._send_cors_headers(origin)
         self.send_header("Cache-Control", "no-store")
+        if int(status_code) >= 400:
+            # The request body may be unread; reusing the connection would parse it
+            # as the next request.
+            self.send_header("Connection", "close")
+            self.close_connection = True
         if extra_headers:
             for k, v in extra_headers.items():
                 self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
-    def _read_json_body(self) -> dict[str, Any]:
-        content_length_raw = self.headers.get("Content-Length", "0").strip()
-        if not content_length_raw:
-            return {}
+    def _read_raw_body(self) -> bytes:
+        raw_length = (self.headers.get("Content-Length") or "0").strip() or "0"
         try:
-            content_length = int(content_length_raw)
+            content_length = int(raw_length)
         except ValueError as exc:
             raise APIError("Invalid Content-Length header", HTTPStatus.BAD_REQUEST) from exc
-        if content_length <= 0:
-            return {}
+        if content_length > MAX_BODY_BYTES:
+            raise APIError("Request body too large", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+        return self.rfile.read(content_length) if content_length > 0 else b""
 
-        raw_bytes = self.rfile.read(content_length)
+    def _read_json_body(self) -> dict[str, Any]:
+        raw_bytes = self._read_raw_body()
         if not raw_bytes or not raw_bytes.strip():
             return {}
         try:
@@ -446,6 +469,10 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
         return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
 
     def _dispatch(self, method: str) -> None:
+        if not is_loopback_host_header(self.headers.get("Host")):
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Host not allowed"})
+            return
+
         origin = self.headers.get("Origin")
         if origin and not is_allowed_origin(origin):
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Origin not allowed"})
@@ -520,8 +547,7 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
                 if method != "POST":
                     self._method_not_allowed(method)
                     return
-                raw_len = int((self.headers.get("Content-Length") or "0").strip() or "0")
-                raw_bytes = self.rfile.read(raw_len) if raw_len > 0 else b""
+                raw_bytes = self._read_raw_body()
                 if not raw_bytes.strip():
                     raise APIError("Empty /mcp JSON-RPC request body", HTTPStatus.BAD_REQUEST)
                 parsed = json.loads(raw_bytes.decode("utf-8"))
