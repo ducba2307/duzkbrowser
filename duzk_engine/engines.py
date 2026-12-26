@@ -750,6 +750,49 @@ ADAPTERS: dict[str, EngineAdapter] = {
 }
 
 
+def engine_capabilities(kind: str | None = None) -> dict[str, bool]:
+    """Return supported C++ anti-detect spoofing capabilities for an engine kind."""
+    norm = (kind or DEFAULT_ENGINE_KIND).strip()
+    if norm == FingerprintChromiumAdapter.kind:
+        return {
+            "gpu_spoof": False,
+            "storage_quota": False,
+            "taskbar_height": False,
+            "fonts_dir": False,
+            "webrtc_ip": False,
+            "screen_override": False,
+            "noise_flag": True,
+            "timezone_flag": True,
+            "locale_flag": True,
+            "brand_override": True,
+        }
+    if norm == CamoufoxSlotAdapter.kind:
+        return {
+            "gpu_spoof": False,
+            "storage_quota": False,
+            "taskbar_height": False,
+            "fonts_dir": False,
+            "webrtc_ip": False,
+            "screen_override": False,
+            "noise_flag": False,
+            "timezone_flag": False,
+            "locale_flag": False,
+            "brand_override": False,
+        }
+    return {
+        "gpu_spoof": True,
+        "storage_quota": True,
+        "taskbar_height": True,
+        "fonts_dir": True,
+        "webrtc_ip": True,
+        "screen_override": True,
+        "noise_flag": True,
+        "timezone_flag": True,
+        "locale_flag": True,
+        "brand_override": True,
+    }
+
+
 def get_adapter(kind: str | None = None) -> EngineAdapter:
     """Return engine adapter by kind, defaulting safely to CloakLegacy146Adapter."""
     return ADAPTERS.get((kind or "").strip(), ADAPTERS[DEFAULT_ENGINE_KIND])
@@ -807,9 +850,13 @@ def resolve_browser_binary(
             chosen = item
             break
     if chosen is None and installs:
-        # Prefer Chromium adapters over experimental Camoufox slot on automatic fallback
-        chromium_first = [i for i in installs if i.kind != CamoufoxSlotAdapter.kind]
-        chosen = chromium_first[0] if chromium_first else installs[0]
+        # Prefer full-featured Chromium 146 Offline first, then other Chromium adapters before Camoufox.
+        priority = {
+            CloakLegacy146Adapter.kind: 0,
+            FingerprintChromiumAdapter.kind: 1,
+            CamoufoxSlotAdapter.kind: 2,
+        }
+        chosen = min(installs, key=lambda i: priority.get(i.kind, 9))
 
     if chosen is None:
         return {

@@ -169,6 +169,456 @@ def _get_process_image_path(pid: int) -> str:
 _DEFAULT_CACHE_MARKERS: tuple[str, ...] = ("DuzkBrowserData/cache", "CloakBrowserData/cache")
 
 
+# ---------------------------------------------------------------------------
+# Zero-Dependency CDP WebSocket Client & Dispatcher
+# ---------------------------------------------------------------------------
+import base64
+import hashlib
+import json
+import os
+import socket
+import struct
+import urllib.parse
+import urllib.request
+
+_CDP_KEY_MAP: dict[int, tuple[str, str, str]] = {
+    0x08: ("Backspace", "Backspace", ""),
+    0x09: ("Tab", "Tab", ""),
+    0x0D: ("Enter", "Enter", "\r"),
+    0x1B: ("Escape", "Escape", ""),
+    0x20: (" ", "Space", ""),
+    0x21: ("PageUp", "PageUp", ""),
+    0x22: ("PageDown", "PageDown", ""),
+    0x23: ("End", "End", ""),
+    0x24: ("Home", "Home", ""),
+    0x25: ("ArrowLeft", "ArrowLeft", ""),
+    0x26: ("ArrowUp", "ArrowUp", ""),
+    0x27: ("ArrowRight", "ArrowRight", ""),
+    0x28: ("ArrowDown", "ArrowDown", ""),
+    0x2D: ("Insert", "Insert", ""),
+    0x2E: ("Delete", "Delete", ""),
+}
+
+_MODIFIER_VKS: frozenset[int] = frozenset({0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5})
+
+
+def _vk_to_cdp_descriptor(vk: int) -> tuple[str, str, str, bool]:
+    """Map Windows VK code to ``(key, code, text, is_special_or_nav)``."""
+    if vk in _CDP_KEY_MAP:
+        key, code, text = _CDP_KEY_MAP[vk]
+        return key, code, text, (vk != 0x20)
+    if 0x30 <= vk <= 0x39:
+        ch = chr(vk)
+        return ch, f"Digit{ch}", "", False
+    if 0x41 <= vk <= 0x5A:
+        ch = chr(vk).lower()
+        return ch, f"Key{chr(vk)}", "", False
+    if 0x70 <= vk <= 0x7B:
+        fn = f"F{vk - 0x6F}"
+        return fn, fn, "", True
+    return "Unidentified", "", "", False
+
+
+class _CdpWsConn:
+    """Minimal RFC 6455 loopback WebSocket client for Chrome DevTools Protocol."""
+
+    def __init__(self, ws_url: str, timeout: float = 1.5) -> None:
+        parsed = urllib.parse.urlparse(ws_url)
+        host = parsed.hostname or "127.0.0.1"
+        port = int(parsed.port or 80)
+        path = parsed.path or "/"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+        self.ws_url = ws_url
+        self._timeout = timeout
+        self._next_id = 1
+        self._sock = socket.create_connection((host, port), timeout=timeout)
+        self._sock.settimeout(timeout)
+        try:
+            key = base64.b64encode(os.urandom(16)).decode("ascii")
+            req = (
+                f"GET {path} HTTP/1.1\r\n"
+                f"Host: {host}:{port}\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {key}\r\n"
+                "Sec-WebSocket-Version: 13\r\n"
+                "\r\n"
+            )
+            self._sock.sendall(req.encode("ascii"))
+            buf = bytearray()
+            while b"\r\n\r\n" not in buf:
+                chunk = self._sock.recv(4096)
+                if not chunk:
+                    raise ConnectionError("WebSocket handshake closed cleanly")
+                buf.extend(chunk)
+                if len(buf) > 32_768:
+                    raise ConnectionError("Oversized WebSocket handshake response")
+            header_end = buf.index(b"\r\n\r\n")
+            status_line = bytes(buf[:header_end]).split(b"\r\n", 1)[0]
+            if b" 101 " not in status_line:
+                raise ConnectionError(f"WebSocket upgrade failed: {status_line!r}")
+            self._extra = bytes(buf[header_end + 4 :])
+        except Exception:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        try:
+            self._sock.close()
+        except Exception:
+            pass
+
+    def _recv_exact(self, n: int) -> bytes:
+        chunks = []
+        remaining = n
+        if self._extra:
+            take = min(remaining, len(self._extra))
+            chunks.append(self._extra[:take])
+            self._extra = self._extra[take:]
+            remaining -= take
+        while remaining > 0:
+            chunk = self._sock.recv(remaining)
+            if not chunk:
+                raise ConnectionError("WebSocket connection closed")
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+
+    def _send_frame(self, opcode: int, payload: bytes) -> None:
+        mask = os.urandom(4)
+        length = len(payload)
+        header = bytearray([0x80 | (opcode & 0x0F)])
+        if length < 126:
+            header.append(0x80 | length)
+        elif length < 65536:
+            header.append(0x80 | 126)
+            header.extend(struct.pack("!H", length))
+        else:
+            header.append(0x80 | 127)
+            header.extend(struct.pack("!Q", length))
+        header.extend(mask)
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        self._sock.sendall(bytes(header) + masked)
+
+    def _recv_message(self) -> str:
+        fragments: list[bytes] = []
+        while True:
+            b1, b2 = self._recv_exact(2)
+            fin = bool(b1 & 0x80)
+            opcode = b1 & 0x0F
+            masked = bool(b2 & 0x80)
+            length = b2 & 0x7F
+            if length == 126:
+                length = struct.unpack("!H", self._recv_exact(2))[0]
+            elif length == 127:
+                length = struct.unpack("!Q", self._recv_exact(8))[0]
+            mask_key = self._recv_exact(4) if masked else b""
+            payload = self._recv_exact(length) if length else b""
+            if masked:
+                payload = bytes(b ^ mask_key[i % 4] for i, b in enumerate(payload))
+            if opcode == 0x8:
+                raise ConnectionError("WebSocket closed by Chromium")
+            if opcode == 0x9:
+                self._send_frame(0xA, payload)
+                continue
+            if opcode == 0xA:
+                continue
+            fragments.append(payload)
+            if fin:
+                return b"".join(fragments).decode("utf-8", errors="replace")
+
+    def call(self, method: str, params: dict[str, Any] | None = None, timeout: float = 1.5) -> dict[str, Any]:
+        msg_id = self._next_id
+        self._next_id += 1
+        self._sock.settimeout(timeout)
+        body = json.dumps({"id": msg_id, "method": method, "params": params or {}}, ensure_ascii=False).encode("utf-8")
+        self._send_frame(0x1, body)
+        deadline = time.monotonic() + max(0.2, timeout)
+        while time.monotonic() < deadline:
+            raw = self._recv_message()
+            data = json.loads(raw)
+            if data.get("id") != msg_id:
+                continue
+            if "error" in data and data["error"]:
+                err = data["error"]
+                raise RuntimeError(str(err.get("message") or err))
+            res = data.get("result")
+            return res if isinstance(res, dict) else {}
+        raise TimeoutError(f"CDP command {method} timed out")
+
+
+class _CdpSessionPool:
+    """Thread-safe pool managing persistent loopback CDP connections per debug_port."""
+
+    def __init__(self) -> None:
+        self._pool_lock = threading.Lock()
+        self._port_locks: dict[int, threading.Lock] = {}
+        self._conns: dict[int, _CdpWsConn] = {}
+        self._vp_cache: dict[int, tuple[float, dict[str, float]]] = {}
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def _lock_for(self, port: int) -> threading.Lock:
+        with self._pool_lock:
+            lock = self._port_locks.get(port)
+            if lock is None:
+                lock = threading.Lock()
+                self._port_locks[port] = lock
+            return lock
+
+    def invalidate(self, port: int) -> None:
+        with self._pool_lock:
+            conn = self._conns.pop(port, None)
+            self._vp_cache.pop(port, None)
+        if conn is not None:
+            conn.close()
+
+    def close_all(self) -> None:
+        with self._pool_lock:
+            conns = list(self._conns.values())
+            self._conns.clear()
+            self._vp_cache.clear()
+        for conn in conns:
+            conn.close()
+
+    def _resolve_active_page_ws(self, port: int) -> str | None:
+        url = f"http://127.0.0.1:{int(port)}/json/list"
+        try:
+            with self._opener.open(url, timeout=0.6) as resp:
+                targets = json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            return None
+        if not isinstance(targets, list):
+            return None
+        candidates: list[dict[str, Any]] = []
+        for item in targets:
+            if not isinstance(item, dict) or item.get("type") != "page":
+                continue
+            target_url = str(item.get("url") or "").lower()
+            ws = str(item.get("webSocketDebuggerUrl") or "").strip()
+            if not ws or target_url.startswith(("devtools://", "chrome-extension://", "chrome-search://")):
+                continue
+            candidates.append(item)
+        if not candidates:
+            return None
+        chosen = candidates[0]
+        ws = str(chosen["webSocketDebuggerUrl"])
+        parsed = urllib.parse.urlparse(ws)
+        return f"ws://127.0.0.1:{int(port)}{parsed.path or ''}"
+
+    def call(self, port: int, method: str, params: dict[str, Any] | None = None, timeout: float = 1.5) -> dict[str, Any] | None:
+        port_int = int(port)
+        lock = self._lock_for(port_int)
+        with lock:
+            for attempt in range(2):
+                conn = self._conns.get(port_int)
+                if conn is None:
+                    ws_url = self._resolve_active_page_ws(port_int)
+                    if not ws_url:
+                        return None
+                    try:
+                        conn = _CdpWsConn(ws_url, timeout=timeout)
+                        self._conns[port_int] = conn
+                    except Exception:
+                        conn = None
+                        if attempt == 0:
+                            continue
+                        return None
+                try:
+                    return conn.call(method, params, timeout=timeout)
+                except Exception:
+                    stale = self._conns.pop(port_int, None)
+                    self._vp_cache.pop(port_int, None)
+                    if stale is not None:
+                        stale.close()
+                    if attempt == 1:
+                        return None
+        return None
+
+    def get_viewport_metrics(self, port: int, ttl_s: float = 0.45) -> dict[str, float] | None:
+        now = time.monotonic()
+        cached = self._vp_cache.get(int(port))
+        if cached and (now - cached[0]) < ttl_s:
+            return cached[1]
+        res = self.call(
+            port,
+            "Runtime.evaluate",
+            {
+                "expression": "({iw:window.innerWidth||0,ih:window.innerHeight||0,ow:window.outerWidth||0,oh:window.outerHeight||0,dpr:window.devicePixelRatio||1})",
+                "returnByValue": True,
+            },
+            timeout=1.0,
+        )
+        if not res:
+            return None
+        val = (res.get("result") or {}).get("value")
+        if not isinstance(val, dict):
+            return None
+        metrics = {
+            "iw": float(val.get("iw") or 0.0),
+            "ih": float(val.get("ih") or 0.0),
+            "ow": float(val.get("ow") or 0.0),
+            "oh": float(val.get("oh") or 0.0),
+            "dpr": float(val.get("dpr") or 1.0),
+        }
+        if metrics["iw"] <= 0 or metrics["ih"] <= 0:
+            return None
+        self._vp_cache[int(port)] = (now, metrics)
+        return metrics
+
+    def master_client_to_norm(
+        self,
+        port: int | None,
+        client_x: int,
+        client_y: int,
+        master_cw: int,
+        master_ch: int,
+    ) -> tuple[float, float] | None:
+        """Convert Master Win32 client coords to normalized web-viewport ``(nx, ny)``."""
+        if master_cw <= 0 or master_ch <= 0:
+            return None
+        if port:
+            metrics = self.get_viewport_metrics(port)
+            if metrics and metrics["iw"] > 0 and metrics["ih"] > 0:
+                scale = float(master_cw) / float(metrics["iw"])
+                vp_h = float(metrics["ih"]) * scale
+                top_ui = max(0.0, float(master_ch) - vp_h)
+                if top_ui <= float(master_ch) * 0.55 and vp_h > 40.0:
+                    if top_ui >= 45.0 and float(client_y) < (top_ui - 6.0):
+                        # Click is inside Master Chrome tabs / address bar / bookmarks, outside web viewport.
+                        return None
+                    nx = max(0.0, min(1.0, float(client_x) / float(master_cw)))
+                    ny = max(0.0, min(1.0, (float(client_y) - top_ui) / vp_h))
+                    return nx, ny
+        return normalize_point(client_x, client_y, master_cw, master_ch)
+
+    def send_mouse(
+        self,
+        port: int,
+        nx: float,
+        ny: float,
+        msg: int,
+        coord_offset_px: int = 0,
+    ) -> bool:
+        metrics = self.get_viewport_metrics(port)
+        vw = metrics["iw"] if metrics else 1280.0
+        vh = metrics["ih"] if metrics else 720.0
+        px = max(0.0, min(vw - 1.0, float(nx) * vw))
+        py = max(0.0, min(vh - 1.0, float(ny) * vh))
+        if coord_offset_px > 0:
+            px = max(0.0, min(vw - 1.0, px + random.randint(-coord_offset_px, coord_offset_px)))
+            py = max(0.0, min(vh - 1.0, py + random.randint(-coord_offset_px, coord_offset_px)))
+
+        if msg in (WM_LBUTTONDOWN, WM_LBUTTONUP):
+            btn, buttons = "left", (1 if msg == WM_LBUTTONDOWN else 0)
+            ev_type = "mousePressed" if msg == WM_LBUTTONDOWN else "mouseReleased"
+            click_count = 1
+        elif msg in (WM_RBUTTONDOWN, WM_RBUTTONUP):
+            btn, buttons = "right", (2 if msg == WM_RBUTTONDOWN else 0)
+            ev_type = "mousePressed" if msg == WM_RBUTTONDOWN else "mouseReleased"
+            click_count = 1
+        elif msg in (WM_MBUTTONDOWN, WM_MBUTTONUP):
+            btn, buttons = "middle", (4 if msg == WM_MBUTTONDOWN else 0)
+            ev_type = "mousePressed" if msg == WM_MBUTTONDOWN else "mouseReleased"
+            click_count = 1
+        else:
+            btn, buttons, ev_type, click_count = "none", 0, "mouseMoved", 0
+
+        if ev_type == "mousePressed":
+            self.call(
+                port,
+                "Input.dispatchMouseEvent",
+                {"type": "mouseMoved", "x": round(px, 2), "y": round(py, 2), "button": "none"},
+                timeout=1.0,
+            )
+        res = self.call(
+            port,
+            "Input.dispatchMouseEvent",
+            {
+                "type": ev_type,
+                "x": round(px, 2),
+                "y": round(py, 2),
+                "button": btn,
+                "buttons": buttons,
+                "clickCount": click_count,
+            },
+            timeout=1.0,
+        )
+        return res is not None
+
+    def send_wheel(self, port: int, nx: float, ny: float, delta: int) -> bool:
+        metrics = self.get_viewport_metrics(port)
+        vw = metrics["iw"] if metrics else 1280.0
+        vh = metrics["ih"] if metrics else 720.0
+        px = max(0.0, min(vw - 1.0, float(nx) * vw))
+        py = max(0.0, min(vh - 1.0, float(ny) * vh))
+        res = self.call(
+            port,
+            "Input.dispatchMouseEvent",
+            {
+                "type": "mouseWheel",
+                "x": round(px, 2),
+                "y": round(py, 2),
+                "deltaX": 0,
+                "deltaY": float(-int(delta)),
+            },
+            timeout=1.0,
+        )
+        return res is not None
+
+    def send_key(self, port: int, vk: int, is_down: bool, modifiers: int = 0) -> bool:
+        if vk in _MODIFIER_VKS:
+            return True
+        key_name, code, text, is_special = _vk_to_cdp_descriptor(vk)
+        has_cmd_mod = bool(modifiers & 3)  # Alt=1 or Ctrl=2
+        if is_down:
+            ev_type = "keyDown" if (is_special or has_cmd_mod) else "rawKeyDown"
+        else:
+            ev_type = "keyUp"
+        params: dict[str, Any] = {
+            "type": ev_type,
+            "modifiers": int(modifiers),
+            "windowsVirtualKeyCode": int(vk),
+            "nativeVirtualKeyCode": int(vk),
+            "key": key_name,
+        }
+        if code:
+            params["code"] = code
+        if is_down and is_special and text and not has_cmd_mod:
+            params["text"] = text
+            params["unmodifiedText"] = text
+        return self.call(port, "Input.dispatchKeyEvent", params, timeout=1.0) is not None
+
+    def send_char(self, port: int, ch: str) -> bool:
+        if not ch or ord(ch[0]) < 32 or ch[0] == "\x7f":
+            return True
+        return self.call(port, "Input.insertText", {"text": ch[0]}, timeout=1.0) is not None
+
+    def send_text(self, port: int, text: str) -> bool:
+        if not text:
+            return False
+        lines = text.splitlines()
+        if "\n" not in text:
+            return self.call(port, "Input.insertText", {"text": text}, timeout=1.5) is not None
+        ok = False
+        for i, line in enumerate(lines):
+            if line:
+                if self.call(port, "Input.insertText", {"text": line}, timeout=1.5) is not None:
+                    ok = True
+            if i < len(lines) - 1:
+                self.send_key(port, VK_RETURN, True, 0)
+                self.send_key(port, VK_RETURN, False, 0)
+                ok = True
+        return ok
+
+    def navigate(self, port: int, url: str) -> bool:
+        res = self.call(port, "Page.navigate", {"url": url}, timeout=3.0)
+        if res is not None:
+            self._vp_cache.pop(int(port), None)
+            return True
+        return False
+
+
 def _is_cloakbrowser_exe(exe_path: str, path_marker: str | None = None) -> bool:
     """Check whether *exe_path* points to chrome.exe inside DuzkBrowser/CloakBrowser cache."""
     if not exe_path:
@@ -386,8 +836,45 @@ class WindowSynchronizer:
             VK_MBUTTON: False,
         }
         self._prev_keys_down: dict[int, bool] = {}
+        self._debug_ports: dict[int, int] = {}
+        self._debug_port_resolver = None
+        self._cdp_pool = _CdpSessionPool()
 
     # -- State management ---------------------------------------------------
+
+    def set_debug_ports(
+        self,
+        mapping: dict[int, int] | None = None,
+        resolver=None,
+    ) -> None:
+        """Register explicit ``hwnd -> debug_port`` map and/or dynamic resolver callback."""
+        with self._lock:
+            self._debug_ports = {
+                int(k): int(v)
+                for k, v in (mapping or {}).items()
+                if int(k) > 0 and int(v) > 0
+            }
+            if resolver is not None or mapping is None:
+                self._debug_port_resolver = resolver
+
+    def get_debug_port(self, hwnd: int) -> int | None:
+        """Return live CDP debug_port associated with *hwnd*, or None."""
+        h = int(hwnd)
+        with self._lock:
+            port = self._debug_ports.get(h)
+            resolver = self._debug_port_resolver
+        if port:
+            return port
+        if callable(resolver):
+            try:
+                resolved = resolver(h)
+                if resolved and int(resolved) > 0:
+                    with self._lock:
+                        self._debug_ports[h] = int(resolved)
+                    return int(resolved)
+            except Exception:
+                return None
+        return None
 
     def set_master(self, hwnd: int | None) -> None:
         """Set the Master window handle (or None to clear)."""
@@ -528,6 +1015,7 @@ class WindowSynchronizer:
             self._thread = None
         if thread is not None and thread.is_alive():
             thread.join(timeout=timeout)
+        self._cdp_pool.close_all()
 
     # -- Safe Win32 dispatch helpers ----------------------------------------
 
@@ -569,9 +1057,32 @@ class WindowSynchronizer:
         try:
             if not user32.IsWindow(hwnd):
                 return False
-            return bool(user32.PostMessageW(int(hwnd), int(msg), int(wparam), int(lparam)))
+            target_hwnd = int(hwnd)
+            if hasattr(user32, "FindWindowExW"):
+                try:
+                    child = user32.FindWindowExW(target_hwnd, 0, "Chrome_RenderWidgetHostHWND", None)
+                    if child and int(child) > 0:
+                        target_hwnd = int(child)
+                except Exception:
+                    pass
+            return bool(user32.PostMessageW(target_hwnd, int(msg), int(wparam), int(lparam)))
         except Exception:
             return False
+
+    def _current_cdp_modifiers(self) -> int:
+        mods = 0
+        if not user32:
+            return mods
+        try:
+            if (int(user32.GetAsyncKeyState(0x12)) & 0x8000):
+                mods |= 1
+            if (int(user32.GetAsyncKeyState(VK_CONTROL)) & 0x8000):
+                mods |= 2
+            if (int(user32.GetAsyncKeyState(0x10)) & 0x8000):
+                mods |= 4
+        except Exception:
+            pass
+        return mods
 
     # -- Public broadcast API -----------------------------------------------
 
@@ -584,9 +1095,9 @@ class WindowSynchronizer:
     ) -> int:
         """Broadcast a mouse button/move message from Master client coords to Slaves.
 
-        Normalizes ``(client_x, client_y)`` against the Master client rect and maps
-        to each Slave's client rect before calling ``PostMessageW``.
-        Returns the number of slave windows notified.
+        Routes to CDP ``Input.dispatchMouseEvent`` for Slaves with an active
+        ``debug_port`` (works reliably in unfocused Chromium pages) and falls
+        back to Win32 ``PostMessageW`` otherwise.
         """
         master = self._master_is_valid()
         if master is None:
@@ -595,9 +1106,25 @@ class WindowSynchronizer:
         if master_size is None:
             return 0
         nx, ny = normalize_point(client_x, client_y, master_size[0], master_size[1])
+        master_port = self.get_debug_port(master)
+        cdp_norm = self._cdp_pool.master_client_to_norm(
+            master_port, client_x, client_y, master_size[0], master_size[1]
+        )
+
+        with self._lock:
+            jitter_on = self._jitter_enabled
+            coord_px = self._jitter_coord_offset_px if jitter_on else 0
 
         sent = 0
         for slave in self._valid_slaves():
+            slave_port = self.get_debug_port(slave)
+            if slave_port:
+                if cdp_norm is None:
+                    continue
+                self._sleep_jitter()
+                if self._cdp_pool.send_mouse(slave_port, cdp_norm[0], cdp_norm[1], msg, coord_offset_px=coord_px):
+                    sent += 1
+                    continue
             slave_size = _get_client_size(slave)
             if slave_size is None:
                 continue
@@ -623,7 +1150,7 @@ class WindowSynchronizer:
         return min(down_sent, up_sent) if (down_sent and up_sent) else max(down_sent, up_sent)
 
     def broadcast_mouse_wheel(self, client_x: int, client_y: int, delta: int) -> int:
-        """Broadcast WM_MOUSEWHEEL from Master client coords to all valid Slaves."""
+        """Broadcast mouse wheel scroll from Master client coords to all valid Slaves."""
         master = self._master_is_valid()
         if master is None:
             return 0
@@ -631,10 +1158,20 @@ class WindowSynchronizer:
         if master_size is None:
             return 0
         nx, ny = normalize_point(client_x, client_y, master_size[0], master_size[1])
+        cdp_norm = self._cdp_pool.master_client_to_norm(
+            self.get_debug_port(master), client_x, client_y, master_size[0], master_size[1]
+        )
 
         wparam = make_wheel_wparam(delta, 0)
         sent = 0
         for slave in self._valid_slaves():
+            slave_port = self.get_debug_port(slave)
+            if slave_port:
+                if cdp_norm is None:
+                    continue
+                if self._cdp_pool.send_wheel(slave_port, cdp_norm[0], cdp_norm[1], delta):
+                    sent += 1
+                    continue
             slave_size = _get_client_size(slave)
             if slave_size is None:
                 continue
@@ -650,20 +1187,25 @@ class WindowSynchronizer:
         return sent
 
     def broadcast_key(self, vk: int, is_down: bool = True, scan_code: int = 0) -> int:
-        """Broadcast WM_KEYDOWN or WM_KEYUP for virtual key *vk* to all valid Slaves."""
+        """Broadcast key press/release for virtual key *vk* to all valid Slaves."""
         if self._master_is_valid() is None:
             return 0
         msg = WM_KEYDOWN if is_down else WM_KEYUP
         lparam = make_key_lparam(scan_code=scan_code, is_up=not is_down)
+        modifiers = self._current_cdp_modifiers()
         sent = 0
         for slave in self._valid_slaves():
             self._sleep_jitter()
+            slave_port = self.get_debug_port(slave)
+            if slave_port and self._cdp_pool.send_key(slave_port, int(vk), is_down, modifiers=modifiers):
+                sent += 1
+                continue
             if self._safe_post(slave, msg, int(vk), lparam):
                 sent += 1
         return sent
 
     def broadcast_char(self, ch: str) -> int:
-        """Broadcast WM_CHAR for a single character to all valid Slaves."""
+        """Broadcast printable Unicode character *ch* to all valid Slaves."""
         if not ch or self._master_is_valid() is None:
             return 0
         code = ord(ch[0])
@@ -671,12 +1213,16 @@ class WindowSynchronizer:
         sent = 0
         for slave in self._valid_slaves():
             self._sleep_jitter()
+            slave_port = self.get_debug_port(slave)
+            if slave_port and self._cdp_pool.send_char(slave_port, ch[0]):
+                sent += 1
+                continue
             if self._safe_post(slave, WM_CHAR, code, lparam):
                 sent += 1
         return sent
 
     def broadcast_text(self, text: str, per_slave_lines: bool = False) -> int:
-        """Broadcast text (shared or one line per slave) via WM_CHAR to all valid Slaves."""
+        """Broadcast text (shared or one line per slave) via CDP insertText / WM_CHAR."""
         if not text:
             return 0
         slaves = self._valid_slaves()
@@ -691,6 +1237,10 @@ class WindowSynchronizer:
         for idx, slave in enumerate(slaves):
             payload = lines[idx % len(lines)] if per_slave_lines else text
             self._sleep_jitter()
+            slave_port = self.get_debug_port(slave)
+            if slave_port and self._cdp_pool.send_text(slave_port, payload):
+                sent += 1
+                continue
             ok = False
             for ch in payload:
                 if self._safe_post(slave, WM_CHAR, ord(ch), lparam):
@@ -700,7 +1250,7 @@ class WindowSynchronizer:
         return sent
 
     def broadcast_url_hotkey(self, url: str) -> int:
-        """Focus address bar (Ctrl+L), type URL, and press Enter on all valid Slaves."""
+        """Navigate all valid Slaves to *url* (CDP Page.navigate or Win32 Ctrl+L fallback)."""
         clean_url = (url or "").strip()
         if not clean_url:
             return 0
@@ -712,6 +1262,10 @@ class WindowSynchronizer:
         sent = 0
         for slave in slaves:
             self._sleep_jitter()
+            slave_port = self.get_debug_port(slave)
+            if slave_port and self._cdp_pool.navigate(slave_port, clean_url):
+                sent += 1
+                continue
             self._safe_post(slave, WM_KEYDOWN, VK_CONTROL, down_lp)
             self._safe_post(slave, WM_KEYDOWN, ord("L"), down_lp)
             self._safe_post(slave, WM_KEYUP, ord("L"), up_lp)
@@ -816,6 +1370,19 @@ class WindowSynchronizer:
             kb_state = (ctypes.c_ubyte * 256)()
             if hasattr(user32, "GetKeyboardState"):
                 user32.GetKeyboardState(kb_state)
+            # Background worker threads lack Master's input queue state; merge async modifier keys.
+            if hasattr(user32, "GetAsyncKeyState"):
+                for mod_vk in (0x10, 0xA0, 0xA1, 0x11, 0x12):
+                    st = user32.GetAsyncKeyState(mod_vk)
+                    if isinstance(st, int) and (st & 0x8000):
+                        kb_state[mod_vk] = 0x80
+            if hasattr(user32, "GetKeyState"):
+                caps = user32.GetKeyState(0x14)
+                if isinstance(caps, int) and (caps & 0x0001):
+                    kb_state[0x14] = 0x01
+            # Do not generate printable chars when Ctrl or Alt shortcut is held.
+            if (kb_state[0x11] & 0x80) or (kb_state[0x12] & 0x80):
+                return
             buf = ctypes.create_unicode_buffer(8)
             rc = user32.ToUnicode(vk, scan, kb_state, buf, len(buf), 0)
             if rc > 0 and buf.value:

@@ -2089,6 +2089,7 @@ def preflight_profile(
         binary = system_info.get("binary", {})
         if not binary.get("installed"):
             add("critical", "chromium_missing", "Chromium chưa sẵn sàng.")
+        bin_kind = str(binary.get("kind") or "").strip()
         bin_ver = str(binary.get("core_version") or binary.get("version") or "").strip()
         prof_brand = str(profile.get("fp_brand") or "").strip().lower()
         prof_brand_ver = str(profile.get("fp_brand_version") or "").strip()
@@ -2101,6 +2102,39 @@ def preflight_profile(
                     "brand_version_drift",
                     f"fp_brand_version ({prof_brand_ver}) lệch so với lõi Chromium ({bin_ver}).",
                 )
+        if bin_kind == "fingerprint_chromium":
+            caps = duzk_engine.engine_capabilities(bin_kind)
+            ignored_parts: list[str] = []
+            if not caps.get("gpu_spoof") and (
+                str(profile.get("fp_gpu_vendor") or "").strip()
+                or str(profile.get("fp_gpu_renderer") or "").strip()
+            ):
+                ignored_parts.append("GPU")
+            if not caps.get("storage_quota") and str(profile.get("fp_storage_quota") or "").strip():
+                ignored_parts.append("Storage Quota")
+            if not caps.get("taskbar_height") and str(profile.get("fp_taskbar_height") or "").strip():
+                ignored_parts.append("Taskbar Height")
+            if not caps.get("webrtc_ip") and str(profile.get("fp_webrtc_ip") or "").strip():
+                ignored_parts.append("WebRTC IP")
+            if not caps.get("screen_override") and (
+                str(profile.get("fp_screen_width") or "").strip()
+                or str(profile.get("fp_screen_height") or "").strip()
+            ):
+                ignored_parts.append("Screen Size")
+            if ignored_parts:
+                add(
+                    "warning",
+                    "engine_capability_gap",
+                    "Engine Fingerprint-Chromium hiện tại bỏ qua spoof "
+                    + ", ".join(ignored_parts)
+                    + " (khuyên chuyển về Chromium 146 Offline trong Cập nhật lõi).",
+                )
+        if prof_brand in ("opera", "brave"):
+            add(
+                "info",
+                "brand_client_hints_note",
+                f"Brand '{profile.get('fp_brand')}' không tự thêm tên vào Sec-CH-UA trên Chromium; nên ưu tiên Chrome/Edge để khớp 100% Client Hints.",
+            )
         if float(system_info.get("disk_free_gb", 0) or 0) < 1:
             add("warning", "disk_low", "Ổ dữ liệu còn dưới 1 GB.")
         resources = system_info.get("resources", {})

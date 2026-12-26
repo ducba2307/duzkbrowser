@@ -134,8 +134,9 @@ def generate_totp_secret() -> str:
 
 
 def _decode_totp_secret(secret: str) -> bytes:
-    padding = "=" * ((8 - len(secret) % 8) % 8)
-    return base64.b32decode(secret.upper() + padding)
+    cleaned = "".join(ch for ch in str(secret or "") if not ch.isspace() and ch != "-").upper()
+    padding = "=" * ((8 - len(cleaned) % 8) % 8)
+    return base64.b32decode(cleaned + padding)
 
 
 def totp_code(secret: str, timestamp: float | None = None, step: int = 30) -> str:

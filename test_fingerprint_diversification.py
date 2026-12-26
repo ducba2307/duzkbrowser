@@ -227,6 +227,62 @@ class TestFingerprintDiversification(unittest.TestCase):
             finally:
                 api_srv.stop()
 
+    def test_engine_capabilities_fallback_and_coherence_guards(self) -> None:
+        from duzk_engine import engines
+
+        leg_caps = engines.engine_capabilities("chromium_legacy")
+        fpc_caps = engines.engine_capabilities("fingerprint_chromium")
+        self.assertTrue(leg_caps["gpu_spoof"])
+        self.assertTrue(leg_caps["storage_quota"])
+        self.assertTrue(leg_caps["screen_override"])
+        self.assertFalse(fpc_caps["gpu_spoof"])
+        self.assertFalse(fpc_caps["storage_quota"])
+        self.assertFalse(fpc_caps["screen_override"])
+
+        # Fallback order must choose chromium_legacy over fingerprint_chromium when desired kind is missing
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            leg = root / "chromium-146.0.7680.177.5"
+            leg.mkdir()
+            (leg / "chrome.exe").write_bytes(b"MZ")
+            fpc = root / "fingerprint-chromium-158.0.8127.107"
+            fpc.mkdir()
+            (fpc / "chrome.exe").write_bytes(b"MZ")
+            picked = engines.resolve_browser_binary(
+                preferred_kind="fingerprint_chromium",
+                preferred_version="999.0.0.0",
+                cache_roots=[root],
+            )
+            self.assertEqual(picked["kind"], "chromium_legacy")
+
+        # Preflight emits engine_capability_gap warning on fingerprint_chromium when GPU/quota configured
+        prof = {
+            **core.default_profile(),
+            "id": "p-gap",
+            "fingerprint_seed": 22334,
+            "fp_gpu_renderer": "ANGLE (NVIDIA, RTX 4060)",
+            "fp_storage_quota": "131072",
+        }
+        pre = core.preflight_profile(
+            prof,
+            [],
+            [prof],
+            system_info={"binary": {"installed": True, "kind": "fingerprint_chromium", "version": "158.0.8127.107", "core_version": "150.0.7871.186"}, "disk_free_gb": 50},
+        )
+        self.assertIn("engine_capability_gap", {i["code"] for i in pre["issues"]})
+
+        # Uniqueness coherence guards for inverted orientation and Windows taskbar on macOS
+        bad_mac = {
+            "persona": "macos",
+            "device_mode": "desktop",
+            "fp_taskbar_height": "48",
+            "fp_screen_width": "900",
+            "fp_screen_height": "1440",
+        }
+        chk = fingerprint_pool.check_profile_uniqueness(bad_mac)
+        self.assertEqual(chk["status"], "warning")
+        self.assertGreaterEqual(len(chk["warnings"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

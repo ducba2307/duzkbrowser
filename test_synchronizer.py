@@ -450,6 +450,143 @@ class TestSynchronizerV2(unittest.TestCase):
             sync._poll_keyboard(1)
         self.assertEqual(self.fake_u32.posted, [])
 
+    def test_cdp_dual_dispatch_and_viewport_mapping(self) -> None:
+        sync = WindowSynchronizer()
+        sync.set_jitter(enabled=False, min_delay_ms=0, max_delay_ms=0, coord_offset_px=0)
+        sync.set_master(1)
+        sync.set_slaves([2, 3])
+        sync.set_debug_ports({1: 9301, 2: 9302}, resolver=lambda h: 9303 if h == 3 else None)
+        self.assertEqual(sync.get_debug_port(1), 9301)
+        self.assertEqual(sync.get_debug_port(3), 9303)
+
+        cdp_calls: list[tuple[int, str, dict]] = []
+
+        def fake_call(port: int, method: str, params=None, timeout: float = 1.5):
+            cdp_calls.append((port, method, dict(params or {})))
+            if method == "Runtime.evaluate":
+                w = 800.0 if port in (9301, 9302) else 1000.0
+                h = 500.0 if port in (9301, 9302) else 700.0
+                return {"result": {"value": {"iw": w, "ih": h, "ow": w, "oh": 600.0, "dpr": 1.0}}}
+            return {}
+
+        with (
+            patch.object(synchronizer, "user32", self.fake_u32),
+            patch.object(sync._cdp_pool, "call", side_effect=fake_call),
+        ):
+            # Client height 600 vs innerHeight 500 -> top_ui=100; click inside page at (400, 350) -> y_norm=0.5
+            sent_clk = sync.broadcast_click(400, 350)
+            self.assertEqual(sent_clk, 2)
+            # Click inside toolbar area (y=20 < top_ui=100) must NOT fire inside web pages
+            self.assertEqual(sync.broadcast_click(400, 20), 0)
+            self.assertEqual(sync.broadcast_mouse_wheel(400, 350, 120), 2)
+            self.assertEqual(sync.broadcast_text("xin chào Việt Nam"), 2)
+            self.assertEqual(sync.broadcast_url_hotkey("https://example.org"), 2)
+            self.assertEqual(sync.broadcast_key(VK_RETURN, is_down=True), 2)
+            self.assertEqual(sync.broadcast_char("a"), 2)
+            # Return '\r' should not trigger insertText
+            sync.broadcast_char("\r")
+
+        self.assertEqual(self.fake_u32.posted, [])
+        methods = [c[1] for c in cdp_calls]
+        self.assertIn("Input.dispatchMouseEvent", methods)
+        self.assertIn("Input.insertText", methods)
+        self.assertIn("Page.navigate", methods)
+        self.assertIn("Input.dispatchKeyEvent", methods)
+
+        # Verify scaled slave coordinates: slave 2 (800x500 -> 400, 250) & slave 3 (1000x700 -> 500, 350)
+        pressed = [c for c in cdp_calls if c[1] == "Input.dispatchMouseEvent" and c[2].get("type") == "mousePressed"]
+        self.assertEqual([(p[0], p[2]["x"], p[2]["y"]) for p in pressed], [(9302, 400.0, 250.0), (9303, 500.0, 350.0)])
+
+        # Verify insertText only received 'xin chào Việt Nam' and 'a' (never '\r')
+        texts = [c[2]["text"] for c in cdp_calls if c[1] == "Input.insertText"]
+        self.assertEqual(texts, ["xin chào Việt Nam", "xin chào Việt Nam", "a", "a"])
+
+    def test_cdp_ws_loopback_handshake_and_call(self) -> None:
+        import base64
+        import hashlib
+        import http.server
+        import json
+        import socket
+        import struct
+        import threading
+
+        srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv_sock.bind(("127.0.0.1", 0))
+        srv_sock.listen(4)
+        port = srv_sock.getsockname()[1]
+        received_methods: list[str] = []
+        stop_flag = threading.Event()
+
+        def _recv_exact(conn: socket.socket, n: int) -> bytes:
+            buf = bytearray()
+            while len(buf) < n:
+                chunk = conn.recv(n - len(buf))
+                if not chunk:
+                    raise EOFError()
+                buf.extend(chunk)
+            return bytes(buf)
+
+        def _serve() -> None:
+            while not stop_flag.is_set():
+                try:
+                    srv_sock.settimeout(0.2)
+                    conn, _ = srv_sock.accept()
+                except TimeoutError:
+                    continue
+                except OSError:
+                    break
+                with conn:
+                    req = b""
+                    while b"\r\n\r\n" not in req:
+                        req += conn.recv(4096)
+                    header_txt = req.decode("utf-8", errors="ignore")
+                    if "GET /json/list" in header_txt:
+                        body = json.dumps([
+                            {"type": "page", "url": "https://example.com", "webSocketDebuggerUrl": f"ws://127.0.0.1:{port}/devtools/page/1"}
+                        ]).encode("utf-8")
+                        conn.sendall(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                            + str(len(body)).encode("ascii")
+                            + b"\r\n\r\n"
+                            + body
+                        )
+                        continue
+                    ws_key = ""
+                    for ln in header_txt.splitlines():
+                        if ln.lower().startswith("sec-websocket-key:"):
+                            ws_key = ln.split(":", 1)[1].strip()
+                    accept = base64.b64encode(
+                        hashlib.sha1((ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()
+                    ).decode("ascii")
+                    conn.sendall(
+                        f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode("ascii")
+                    )
+                    b1, b2 = _recv_exact(conn, 2)
+                    ln = b2 & 0x7F
+                    if ln == 126:
+                        ln = struct.unpack("!H", _recv_exact(conn, 2))[0]
+                    mask = _recv_exact(conn, 4)
+                    payload = bytes(b ^ mask[i % 4] for i, b in enumerate(_recv_exact(conn, ln)))
+                    msg = json.loads(payload.decode("utf-8"))
+                    received_methods.append(msg["method"])
+                    reply = json.dumps({"id": msg["id"], "result": {"ok": True}}).encode("utf-8")
+                    hdr = bytes([0x81, len(reply)])
+                    conn.sendall(hdr + reply)
+                    stop_flag.set()
+
+        t = threading.Thread(target=_serve, daemon=True)
+        t.start()
+        try:
+            pool = synchronizer._CdpSessionPool()
+            res = pool.call(port, "Input.insertText", {"text": "test"})
+            self.assertEqual(res, {"ok": True})
+            self.assertEqual(received_methods, ["Input.insertText"])
+            pool.close_all()
+        finally:
+            stop_flag.set()
+            srv_sock.close()
+            t.join(timeout=2.0)
+
 
 if __name__ == "__main__":
     unittest.main()

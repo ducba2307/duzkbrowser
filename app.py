@@ -1540,11 +1540,18 @@ class BrowserUpdateDialog(tk.Toplevel):
             style="Card.TLabel",
             font=("Segoe UI Semibold", 11),
         ).pack(anchor="w")
+        eng_kind = str(info.get("kind") or "")
+        cap_note = (
+            "Đầy đủ 19 cờ Anti-Detect (GPU/Quota/Taskbar/Fonts/WebRTC/Canvas)"
+            if eng_kind == "chromium_legacy"
+            else "Thiếu spoof GPU/Quota/Taskbar/Fonts trên Fingerprint-Chromium (khuyên dùng Chromium 146 Offline)"
+        )
         ttk.Label(
             current,
             text=(
                 f"Trạng thái: {'Đã cài' if info.get('installed') else 'Thiếu binary'} · "
-                f"Chế độ: Độc lập (Không cần Key) · Nền tảng: {info.get('platform', 'unknown')}"
+                f"Chế độ: Độc lập (Không cần Key) · Nền tảng: {info.get('platform', 'unknown')}\n"
+                f"Anti-Detect: {cap_note}"
             ),
             style="Card.TLabel",
         ).pack(anchor="w", pady=(4, 0))
@@ -1749,7 +1756,9 @@ class ProfileDialog(tk.Toplevel):
         self.account_status_var = tk.StringVar(value=init_acc_status)
         self.channel_url_var = tk.StringVar(value=str(initial.get("channel_url") or ""))
         self.show_account_secrets_var = tk.BooleanVar(value=False)
-        self.otp_preview_var = tk.StringVar(value="Nhấn 'Xem thử OTP' để kiểm tra mã 2FA")
+        self.quick_account_paste_var = tk.StringVar(value="")
+        self.otp_preview_var = tk.StringVar(value="Nhập secret Base32 hoặc otpauth:// để lấy OTP tự động")
+        self._otp_after_id: str | None = None
 
         self.proxy_choices = {"Không dùng proxy": ""}
         for item in proxy_store.proxies:
@@ -2010,48 +2019,61 @@ class ProfileDialog(tk.Toplevel):
         ttk.Label(tab_account, text="Thông tin tài khoản & Bảo mật 2FA", style="Section.TLabel").grid(
             row=0, column=0, columnspan=3, sticky="w", pady=(0, 10)
         )
-        ttk.Label(tab_account, text="Tên đăng nhập (Username)").grid(row=1, column=0, sticky="w", padx=(0, 14), pady=6)
-        ttk.Entry(tab_account, textvariable=self.account_username_var).grid(row=1, column=1, columnspan=2, sticky="ew", pady=6)
+        ttk.Label(tab_account, text="Dán nhanh (UID|Pass|2FA)").grid(row=1, column=0, sticky="w", padx=(0, 14), pady=6)
+        ttk.Entry(tab_account, textvariable=self.quick_account_paste_var).grid(row=1, column=1, sticky="ew", pady=6)
+        ttk.Button(tab_account, text="Tách tự động", command=self._apply_quick_account_paste).grid(
+            row=1, column=2, sticky="e", padx=(8, 0), pady=6
+        )
 
-        ttk.Label(tab_account, text="Email tài khoản").grid(row=2, column=0, sticky="w", padx=(0, 14), pady=6)
-        ttk.Entry(tab_account, textvariable=self.account_email_var).grid(row=2, column=1, columnspan=2, sticky="ew", pady=6)
+        ttk.Label(tab_account, text="Tên đăng nhập (Username)").grid(row=2, column=0, sticky="w", padx=(0, 14), pady=6)
+        ttk.Entry(tab_account, textvariable=self.account_username_var).grid(row=2, column=1, columnspan=2, sticky="ew", pady=6)
 
-        ttk.Label(tab_account, text="Mật khẩu").grid(row=3, column=0, sticky="w", padx=(0, 14), pady=6)
+        ttk.Label(tab_account, text="Email tài khoản").grid(row=3, column=0, sticky="w", padx=(0, 14), pady=6)
+        ttk.Entry(tab_account, textvariable=self.account_email_var).grid(row=3, column=1, columnspan=2, sticky="ew", pady=6)
+
+        ttk.Label(tab_account, text="Mật khẩu").grid(row=4, column=0, sticky="w", padx=(0, 14), pady=6)
         self.account_password_entry = ttk.Entry(tab_account, textvariable=self.account_password_var, show="•")
-        self.account_password_entry.grid(row=3, column=1, columnspan=2, sticky="ew", pady=6)
+        self.account_password_entry.grid(row=4, column=1, columnspan=2, sticky="ew", pady=6)
 
-        ttk.Label(tab_account, text="2FA Secret (Base32)").grid(row=4, column=0, sticky="w", padx=(0, 14), pady=6)
+        ttk.Label(tab_account, text="2FA Secret / otpauth://").grid(row=5, column=0, sticky="w", padx=(0, 14), pady=6)
         self.account_2fa_entry = ttk.Entry(tab_account, textvariable=self.account_2fa_secret_var, show="•")
-        self.account_2fa_entry.grid(row=4, column=1, sticky="ew", pady=6)
-        ttk.Button(tab_account, text="Xem thử OTP", command=self._preview_otp).grid(
-            row=4, column=2, sticky="e", padx=(8, 0), pady=6
-        )
+        self.account_2fa_entry.grid(row=5, column=1, sticky="ew", pady=6)
+        otp_btn_row = ttk.Frame(tab_account)
+        otp_btn_row.grid(row=5, column=2, sticky="e", padx=(8, 0), pady=6)
+        ttk.Button(otp_btn_row, text="Xem thử OTP", command=self._preview_otp).pack(side="left")
+        ttk.Button(otp_btn_row, text="Copy OTP", command=self._copy_preview_otp).pack(side="left", padx=(4, 0))
 
-        ttk.Label(tab_account, textvariable=self.otp_preview_var, style="Muted.TLabel").grid(
-            row=5, column=1, columnspan=2, sticky="w", pady=(0, 4)
+        self.otp_preview_label = ttk.Label(
+            tab_account,
+            textvariable=self.otp_preview_var,
+            foreground=_status_fg("info", self),
+            font=("Segoe UI Semibold", 10),
         )
+        self.otp_preview_label.grid(row=6, column=1, columnspan=2, sticky="w", pady=(0, 4))
 
         ttk.Checkbutton(
             tab_account,
             text="Hiện mật khẩu và 2FA secret",
             variable=self.show_account_secrets_var,
             command=self._toggle_account_secrets,
-        ).grid(row=6, column=1, columnspan=2, sticky="w", pady=(0, 6))
+        ).grid(row=7, column=1, columnspan=2, sticky="w", pady=(0, 6))
 
-        ttk.Label(tab_account, text="Email khôi phục").grid(row=7, column=0, sticky="w", padx=(0, 14), pady=6)
-        ttk.Entry(tab_account, textvariable=self.account_recovery_email_var).grid(row=7, column=1, columnspan=2, sticky="ew", pady=6)
+        ttk.Label(tab_account, text="Email khôi phục").grid(row=8, column=0, sticky="w", padx=(0, 14), pady=6)
+        ttk.Entry(tab_account, textvariable=self.account_recovery_email_var).grid(row=8, column=1, columnspan=2, sticky="ew", pady=6)
 
-        ttk.Label(tab_account, text="Tình trạng nick").grid(row=8, column=0, sticky="w", padx=(0, 14), pady=6)
+        ttk.Label(tab_account, text="Tình trạng nick").grid(row=9, column=0, sticky="w", padx=(0, 14), pady=6)
         ttk.Combobox(
             tab_account,
             textvariable=self.account_status_var,
             values=list(account_vault.ACCOUNT_STATUSES),
             state="readonly",
             width=20,
-        ).grid(row=8, column=1, sticky="w", pady=6)
+        ).grid(row=9, column=1, sticky="w", pady=6)
 
-        ttk.Label(tab_account, text="Link kênh / Trang").grid(row=9, column=0, sticky="w", padx=(0, 14), pady=6)
-        ttk.Entry(tab_account, textvariable=self.channel_url_var).grid(row=9, column=1, columnspan=2, sticky="ew", pady=6)
+        ttk.Label(tab_account, text="Link kênh / Trang").grid(row=10, column=0, sticky="w", padx=(0, 14), pady=6)
+        ttk.Entry(tab_account, textvariable=self.channel_url_var).grid(row=10, column=1, columnspan=2, sticky="ew", pady=6)
+        self.account_2fa_secret_var.trace_add("write", lambda *_args: self._refresh_otp_preview_silent())
+        self.bind("<Destroy>", self._cancel_otp_ticker, add="+")
 
         buttons = ttk.Frame(shell)
         buttons.pack(fill="x", pady=(14, 0))
@@ -2062,6 +2084,7 @@ class ProfileDialog(tk.Toplevel):
         self.bind("<Escape>", lambda _event: self.destroy())
         self._toggle_geo()
         self._check_uniqueness()
+        self._tick_otp_preview()
         _theme_dialog(self)
         self.wait_visibility()
         self._center(parent)
@@ -2141,11 +2164,74 @@ class ProfileDialog(tk.Toplevel):
         self.account_password_entry.configure(show=mask)
         self.account_2fa_entry.configure(show=mask)
 
+    def _cancel_otp_ticker(self, _event=None) -> None:
+        if self._otp_after_id:
+            with contextlib.suppress(Exception):
+                self.after_cancel(self._otp_after_id)
+            self._otp_after_id = None
+
+    def _apply_quick_account_paste(self) -> None:
+        raw = self.quick_account_paste_var.get().strip()
+        if not raw:
+            messagebox.showwarning("Chưa có dữ liệu", "Hãy dán chuỗi dạng UID|Password|2FA hoặc link otpauth://.", parent=self)
+            return
+        try:
+            parsed = account_vault.parse_account_bundle(raw)
+        except ValueError as exc:
+            messagebox.showerror("Định dạng không hợp lệ", str(exc), parent=self)
+            return
+        if parsed.get("account_username"):
+            self.account_username_var.set(parsed["account_username"])
+        if parsed.get("account_email"):
+            self.account_email_var.set(parsed["account_email"])
+        if parsed.get("account_password"):
+            self.account_password_var.set(parsed["account_password"])
+        if parsed.get("account_recovery_email"):
+            self.account_recovery_email_var.set(parsed["account_recovery_email"])
+        if parsed.get("account_2fa_secret"):
+            self.account_2fa_secret_var.set(parsed["account_2fa_secret"])
+        self._refresh_otp_preview_silent()
+
+    def _refresh_otp_preview_silent(self) -> None:
+        secret = self.account_2fa_secret_var.get().strip()
+        if not secret:
+            self.otp_preview_var.set("Chưa nhập secret 2FA.")
+            return
+        try:
+            otp, remaining = account_vault.generate_totp(secret)
+        except ValueError as exc:
+            self.otp_preview_var.set(f"Secret chưa hợp lệ: {exc}")
+            return
+        spaced = f"{otp[:3]} {otp[3:]}" if len(otp) == 6 else otp
+        self.otp_preview_var.set(f"OTP trực tiếp: {spaced}  (còn {remaining}s)")
+
+    def _tick_otp_preview(self) -> None:
+        with contextlib.suppress(Exception):
+            if not self.winfo_exists():
+                return
+            self._refresh_otp_preview_silent()
+            self._otp_after_id = self.after(1000, self._tick_otp_preview)
+
+    def _copy_preview_otp(self) -> None:
+        secret = self.account_2fa_secret_var.get().strip()
+        if not secret:
+            self._preview_otp()
+            return
+        try:
+            otp, remaining = account_vault.generate_totp(secret)
+        except ValueError as exc:
+            messagebox.showerror("2FA Secret không hợp lệ", str(exc), parent=self)
+            return
+        self.clipboard_clear()
+        self.clipboard_append(otp)
+        self.update_idletasks()
+        self.otp_preview_var.set(f"Đã copy OTP: {otp} (còn {remaining}s)")
+
     def _preview_otp(self) -> None:
         secret = self.account_2fa_secret_var.get().strip()
         if not secret:
             self.otp_preview_var.set("Chưa nhập secret 2FA.")
-            messagebox.showwarning("Thiếu 2FA Secret", "Hãy nhập secret Base32 trước khi xem thử OTP.", parent=self)
+            messagebox.showwarning("Thiếu 2FA Secret", "Hãy nhập secret Base32 hoặc otpauth:// trước khi xem thử OTP.", parent=self)
             return
         try:
             otp, remaining = account_vault.generate_totp(secret)
@@ -2153,7 +2239,8 @@ class ProfileDialog(tk.Toplevel):
             self.otp_preview_var.set(f"Secret không hợp lệ: {exc}")
             messagebox.showerror("2FA Secret không hợp lệ", str(exc), parent=self)
             return
-        self.otp_preview_var.set(f"OTP hiện tại: {otp} (còn {remaining}s)")
+        spaced = f"{otp[:3]} {otp[3:]}" if len(otp) == 6 else otp
+        self.otp_preview_var.set(f"OTP trực tiếp: {spaced}  (còn {remaining}s)")
 
     def _center(self, parent: tk.Misc) -> None:
         self.update_idletasks()
@@ -2228,13 +2315,21 @@ class ProfileDialog(tk.Toplevel):
             "mobile_preset": self.mobile_preset_var.get().strip(),
             "humanize_mode": self.humanize_mode_var.get().strip() or "default",
         }
+        raw_2fa = self.account_2fa_secret_var.get().strip()
+        normalized_2fa = ""
+        if raw_2fa:
+            try:
+                normalized_2fa = account_vault.normalize_totp_secret(raw_2fa)
+            except ValueError as exc:
+                messagebox.showerror("2FA Secret không hợp lệ", str(exc), parent=self)
+                return
         account_vault.apply_account_fields(
             self.result,
             {
                 "account_username": self.account_username_var.get(),
                 "account_email": self.account_email_var.get(),
                 "account_password": self.account_password_var.get(),
-                "account_2fa_secret": self.account_2fa_secret_var.get(),
+                "account_2fa_secret": normalized_2fa,
                 "account_recovery_email": self.account_recovery_email_var.get(),
                 "account_status": self.account_status_var.get(),
                 "channel_url": self.channel_url_var.get(),
@@ -2242,6 +2337,7 @@ class ProfileDialog(tk.Toplevel):
             },
             encrypt_fn=core.protect_secret,
         )
+        self._cancel_otp_ticker()
         self.destroy()
 
 
@@ -4301,13 +4397,21 @@ from dialogs_integrations import LocalAPIDialog
 
 
 class SynchronizerDialog(tk.Toplevel):
-    def __init__(self, parent, sync_instance: synchronizer.WindowSynchronizer, broadcast_url_fn=None):
+    def __init__(
+        self,
+        parent,
+        sync_instance: synchronizer.WindowSynchronizer,
+        broadcast_url_fn=None,
+        debug_port_map_fn=None,
+    ):
         super().__init__(parent)
         self.sync = sync_instance
         self.broadcast_url_fn = broadcast_url_fn
+        self.debug_port_map_fn = debug_port_map_fn
         self.windows: list[synchronizer.WindowInfo] = []
         self._label_to_hwnd: dict[str, int] = {}
-        self.title("Đồng bộ cửa sổ (Window Synchronizer v2)")
+        self._hwnd_to_port: dict[int, int] = {}
+        self.title("Đồng bộ cửa sổ (Window Synchronizer · CDP + Win32)")
         self.geometry("760x640")
         self.minsize(680, 540)
         self.transient(parent)
@@ -4317,7 +4421,7 @@ class SynchronizerDialog(tk.Toplevel):
         ttk.Label(shell, text="Đồng bộ thao tác Master → Slaves", style="Section.TLabel").pack(anchor="w")
         ttk.Label(
             shell,
-            text="Chọn 1 cửa sổ Master và nhiều cửa sổ Slave. Nhấn F9 bất kỳ lúc nào để Tạm dừng / Tiếp tục đồng bộ.",
+            text="Chọn 1 cửa sổ Master và nhiều cửa sổ Slave. Hỗ trợ CDP trực tiếp (click/cuộn/gõ nền chuẩn) + Win32 fallback. Nhấn F9 để Tạm dừng / Tiếp tục.",
             style="Muted.TLabel",
             wraplength=710,
         ).pack(anchor="w", pady=(4, 10))
@@ -4405,10 +4509,22 @@ class SynchronizerDialog(tk.Toplevel):
 
     def _win_label(self, win: synchronizer.WindowInfo) -> str:
         title = win.title or "(Không tiêu đề)"
-        return f"[{win.hwnd}] PID {win.pid} — {title[:70]}"
+        port = self._hwnd_to_port.get(win.hwnd) or self.sync.get_debug_port(win.hwnd)
+        transport = f"CDP :{port}" if port else "Win32"
+        return f"[{win.hwnd}] [{transport}] PID {win.pid} — {title[:64]}"
+
+    def _sync_debug_ports(self) -> None:
+        if callable(self.debug_port_map_fn):
+            try:
+                mapping = self.debug_port_map_fn(self.windows) or {}
+            except Exception:
+                mapping = {}
+            self._hwnd_to_port = {int(k): int(v) for k, v in mapping.items() if int(k) > 0 and int(v) > 0}
+            self.sync.set_debug_ports(self._hwnd_to_port)
 
     def _refresh_windows(self) -> None:
         self.windows = synchronizer.enumerate_cloakbrowser_windows()
+        self._sync_debug_ports()
         self._label_to_hwnd.clear()
         labels: list[str] = []
         for w in self.windows:
@@ -4483,6 +4599,7 @@ class SynchronizerDialog(tk.Toplevel):
         if not slaves:
             messagebox.showwarning("Thiếu Slave", "Hãy chọn ít nhất 1 cửa sổ Slave.", parent=self)
             return
+        self._sync_debug_ports()
         self.sync.set_slaves(slaves)
         if self.broadcast_url_fn is not None:
             sent = self.broadcast_url_fn(url, slaves)
@@ -4499,17 +4616,21 @@ class SynchronizerDialog(tk.Toplevel):
         if not slaves:
             messagebox.showwarning("Thiếu Slave", "Hãy chọn ít nhất 1 cửa sổ Slave.", parent=self)
             return
+        self._sync_debug_ports()
         self.sync.set_slaves(slaves)
         sent = self.sync.broadcast_text(txt, per_slave_lines=bool(self.per_line_var.get()))
         self.status_var.set(f"Đã gửi text tới {sent} Slave")
 
     def _update_status(self) -> None:
         if self.sync.is_running():
+            slaves = self.sync.get_slaves()
+            cdp_count = sum(1 for h in slaves if self.sync.get_debug_port(h))
+            mode_txt = f"CDP {cdp_count}/{len(slaves)}" if slaves else "CDP 0/0"
             if self.sync.is_paused():
-                self.status_var.set(f"ĐANG TẠM DỪNG (F9 để tiếp tục) · Slaves={len(self.sync.get_slaves())}")
+                self.status_var.set(f"ĐANG TẠM DỪNG (F9 để tiếp tục) · {mode_txt}")
                 self.pause_btn.configure(text="Tiếp tục (F9)")
             else:
-                self.status_var.set(f"Đang đồng bộ (Master={self.sync.get_master()}, Slaves={len(self.sync.get_slaves())})")
+                self.status_var.set(f"Đang đồng bộ (Master={self.sync.get_master()}, {mode_txt})")
                 self.pause_btn.configure(text="Tạm dừng (F9)")
             self.toggle_btn.configure(text="Dừng đồng bộ")
             self.pause_btn.configure(state="normal")
@@ -4535,10 +4656,287 @@ class SynchronizerDialog(tk.Toplevel):
         if not slave_hwnds:
             messagebox.showwarning("Thiếu Slave", "Hãy chọn ít nhất 1 cửa sổ Slave khác Master.", parent=self)
             return
+        self._sync_debug_ports()
         self.sync.set_master(master_hwnd)
         self.sync.set_slaves(slave_hwnds)
         self.sync.start()
         self._update_status()
+
+
+class AuthenticatorDialog(tk.Toplevel):
+    """Live 2FA TOTP Authenticator dashboard + quick secret/otpauth:// lookup and profile binder."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        store: core.ProfileStore,
+        authorize_fn=None,
+        on_updated=None,
+    ) -> None:
+        super().__init__(parent)
+        self.store = store
+        self.authorize_fn = authorize_fn
+        self.on_updated = on_updated
+        self._after_id: str | None = None
+        self._last_copied_otp = ""
+        self._profile_choices: dict[str, str] = {}
+        self.title("2FA Authenticator — Quản lý & Lấy mã OTP trực tiếp")
+        self.geometry("780x580")
+        self.minsize(680, 500)
+        self.transient(parent)
+
+        shell = ttk.Frame(self, padding=18)
+        shell.pack(fill="both", expand=True)
+
+        ttk.Label(shell, text="🔐 2FA Authenticator (TOTP RFC 6238)", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(
+            shell,
+            text="Dán secret Base32, link otpauth://totp/... hoặc UID|Pass|2FA để xem mã 6 số trực tiếp, copy nhanh, hoặc gắn vào hồ sơ.",
+            style="Muted.TLabel",
+            wraplength=730,
+        ).pack(anchor="w", pady=(4, 10))
+
+        quick_card = ttk.Frame(shell, style="Card.TFrame", padding=12)
+        quick_card.pack(fill="x", pady=(0, 10))
+        quick_card.columnconfigure(1, weight=1)
+
+        ttk.Label(quick_card, text="Secret / otpauth / UID|Pass|2FA:", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 8), pady=4
+        )
+        self.input_var = tk.StringVar()
+        self.input_entry = ttk.Entry(quick_card, textvariable=self.input_var)
+        self.input_entry.grid(row=0, column=1, columnspan=2, sticky="ew", pady=4)
+
+        self.live_otp_var = tk.StringVar(value="— — — — — —")
+        self.live_rem_var = tk.StringVar(value="Nhập secret để xem mã OTP trực tiếp")
+        ttk.Label(quick_card, text="Mã OTP trực tiếp:", style="CardMuted.TLabel").grid(
+            row=1, column=0, sticky="w", padx=(0, 8), pady=4
+        )
+        ttk.Label(
+            quick_card,
+            textvariable=self.live_otp_var,
+            style="Card.TLabel",
+            font=("Consolas", 18, "bold"),
+        ).grid(row=1, column=1, sticky="w", pady=4)
+        ttk.Button(quick_card, text="Copy OTP", style="Accent.TButton", command=self._copy_quick_otp).grid(
+            row=1, column=2, sticky="e", padx=(8, 0), pady=4
+        )
+        ttk.Label(quick_card, textvariable=self.live_rem_var, style="CardMuted.TLabel").grid(
+            row=2, column=1, columnspan=2, sticky="w", pady=(0, 6)
+        )
+
+        bind_row = ttk.Frame(quick_card, style="Surface.TFrame")
+        bind_row.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(4, 0))
+        ttk.Label(bind_row, text="Gắn vào hồ sơ:", style="Card.TLabel").pack(side="left")
+        self.target_profile_var = tk.StringVar()
+        self.target_profile_box = ttk.Combobox(
+            bind_row, textvariable=self.target_profile_var, state="readonly", width=34
+        )
+        self.target_profile_box.pack(side="left", padx=(8, 8), fill="x", expand=True)
+        ttk.Button(bind_row, text="Lưu 2FA vào Profile", command=self._save_to_profile).pack(side="left")
+
+        list_frame = ttk.Frame(shell)
+        list_frame.pack(fill="both", expand=True, pady=(0, 8))
+        cols = ("profile", "account", "otp", "remaining")
+        self.tree = ttk.Treeview(list_frame, columns=cols, show="headings", selectmode="browse", height=10)
+        for cid, label, width in (
+            ("profile", "Hồ sơ", 190),
+            ("account", "Tài khoản / Platform", 260),
+            ("otp", "Mã OTP", 120),
+            ("remaining", "Hết hạn", 90),
+        ):
+            self.tree.heading(cid, text=label)
+            self.tree.column(cid, width=width, anchor="w")
+        sb = ttk.Scrollbar(list_frame, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.tree.bind("<Double-1>", lambda _e: self._copy_selected_row())
+
+        footer = ttk.Frame(shell)
+        footer.pack(fill="x")
+        self.status_var = tk.StringVar(value="")
+        ttk.Label(footer, textvariable=self.status_var, style="Muted.TLabel").pack(side="left")
+        ttk.Button(footer, text="Đóng", command=self.destroy).pack(side="right")
+        ttk.Button(footer, text="Copy OTP dòng đang chọn", style="Accent.TButton", command=self._copy_selected_row).pack(
+            side="right", padx=(0, 8)
+        )
+
+        self._populate_profile_choices()
+        self.input_var.trace_add("write", lambda *_args: self._update_quick_preview())
+        self.bind("<Destroy>", self._on_destroy, add="+")
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self._tick()
+        _theme_dialog(self)
+
+    def _on_destroy(self, _event=None) -> None:
+        if self._after_id:
+            with contextlib.suppress(Exception):
+                self.after_cancel(self._after_id)
+            self._after_id = None
+
+    def _populate_profile_choices(self) -> None:
+        self._profile_choices.clear()
+        labels: list[str] = []
+        for p in sorted(self.store.profiles, key=_default_profile_sort_key):
+            lbl = f"{p.get('name', 'Chưa đặt tên')} ({p.get('platform', 'Khác')})"
+            self._profile_choices[lbl] = str(p["id"])
+            labels.append(lbl)
+        self.target_profile_box.configure(values=labels)
+        if labels and self.target_profile_var.get() not in self._profile_choices:
+            self.target_profile_var.set(labels[0])
+
+    def select_profile_id(self, profile_id: str) -> None:
+        for lbl, pid in self._profile_choices.items():
+            if pid == profile_id:
+                self.target_profile_var.set(lbl)
+                break
+
+    def _update_quick_preview(self) -> None:
+        raw = self.input_var.get().strip()
+        if not raw:
+            self.live_otp_var.set("— — — — — —")
+            self.live_rem_var.set("Nhập secret Base32, link otpauth:// hoặc UID|Pass|2FA")
+            return
+        try:
+            if "|" in raw or "\t" in raw or (raw.count(":") >= 2 and "://" not in raw):
+                parsed = account_vault.parse_account_bundle(raw)
+                secret = parsed.get("account_2fa_secret", "")
+            else:
+                secret = raw
+            otp, remaining = account_vault.generate_totp(secret)
+        except ValueError as exc:
+            self.live_otp_var.set("Không hợp lệ")
+            self.live_rem_var.set(str(exc))
+            return
+        self.live_otp_var.set(f"{otp[:3]} {otp[3:]}" if len(otp) == 6 else otp)
+        bar_fill = max(1, int(round((remaining / 30.0) * 15)))
+        bar = "█" * bar_fill + "░" * (15 - bar_fill)
+        self.live_rem_var.set(f"Còn {remaining}s / 30s  [{bar}]")
+
+    def _copy_quick_otp(self) -> None:
+        raw = self.input_var.get().strip()
+        if not raw:
+            messagebox.showwarning("Chưa nhập secret", "Hãy nhập 2FA secret hoặc otpauth:// trước.", parent=self)
+            return
+        try:
+            if "|" in raw or "\t" in raw or (raw.count(":") >= 2 and "://" not in raw):
+                secret = account_vault.parse_account_bundle(raw).get("account_2fa_secret", "")
+            else:
+                secret = raw
+            otp, remaining = account_vault.generate_totp(secret)
+        except ValueError as exc:
+            messagebox.showerror("2FA Secret không hợp lệ", str(exc), parent=self)
+            return
+        self.clipboard_clear()
+        self.clipboard_append(otp)
+        self.update_idletasks()
+        self.status_var.set(f"Đã copy OTP {otp} (còn {remaining}s)")
+
+    def _save_to_profile(self) -> None:
+        pid = self._profile_choices.get(self.target_profile_var.get(), "")
+        profile = self.store.get(pid) if pid else None
+        if not profile:
+            messagebox.showwarning("Chưa chọn hồ sơ", "Hãy chọn 1 hồ sơ đích.", parent=self)
+            return
+        if callable(self.authorize_fn) and not self.authorize_fn(profile, "cập nhật 2FA"):
+            return
+        raw = self.input_var.get().strip()
+        if not raw:
+            messagebox.showwarning("Thiếu secret 2FA", "Hãy nhập secret 2FA / otpauth:// / UID|Pass|2FA.", parent=self)
+            return
+        try:
+            if raw.lower().startswith("otpauth://") or "|" in raw or "\t" in raw or (raw.count(":") >= 2 and "://" not in raw):
+                bundle = account_vault.parse_account_bundle(raw)
+                secret = account_vault.normalize_totp_secret(bundle.get("account_2fa_secret", ""))
+            else:
+                bundle = {}
+                secret = account_vault.normalize_totp_secret(raw)
+        except ValueError as exc:
+            messagebox.showerror("2FA Secret không hợp lệ", str(exc), parent=self)
+            return
+
+        patch = {"account_2fa_secret": secret}
+        for key in ("account_username", "account_email", "account_password", "account_recovery_email"):
+            if bundle.get(key) and not str(profile.get(key) or "").strip():
+                patch[key] = bundle[key]
+        account_vault.apply_account_fields(profile, patch, encrypt_fn=core.protect_secret, partial=True)
+        self.store.upsert(profile)
+        core.audit("account.save_2fa", profile_id=pid, profile_name=profile.get("name", ""))
+        self.status_var.set(f"Đã lưu 2FA bảo mật cho “{profile.get('name', '')}”")
+        self._refresh_table()
+        if callable(self.on_updated):
+            self.on_updated(pid)
+
+    def _refresh_table(self) -> None:
+        rows: list[tuple[str, tuple[str, str, str, str]]] = []
+        for p in sorted(self.store.profiles, key=_default_profile_sort_key):
+            if not str(p.get("account_2fa_secret") or "").strip():
+                continue
+            if p.get("pin_hash"):
+                otp_txt, rem_txt = "🔒 PIN khóa", "—"
+            else:
+                secrets = account_vault.read_account_secrets(p, decrypt_fn=_safe_unprotect_secret)
+                sec = secrets.get("account_2fa_secret", "").strip()
+                try:
+                    otp, rem = account_vault.generate_totp(sec)
+                    otp_txt, rem_txt = f"{otp[:3]} {otp[3:]}", f"{rem}s"
+                except ValueError:
+                    otp_txt, rem_txt = "Lỗi secret", "—"
+            acc = (
+                str(p.get("account_email") or "").strip()
+                or str(p.get("account_username") or "").strip()
+                or str(p.get("detected_summary") or "").strip()
+                or p.get("platform", "Khác")
+            )
+            rows.append((str(p["id"]), (p.get("name", ""), acc, otp_txt, rem_txt)))
+
+        target_ids = [r[0] for r in rows]
+        existing_ids = list(self.tree.get_children())
+        if existing_ids == target_ids:
+            for pid, vals in rows:
+                self.tree.item(pid, values=vals)
+        else:
+            selected = self.tree.selection()[0] if self.tree.selection() else None
+            for iid in existing_ids:
+                self.tree.delete(iid)
+            for pid, vals in rows:
+                self.tree.insert("", "end", iid=pid, values=vals)
+            if selected and self.tree.exists(selected):
+                self.tree.selection_set(selected)
+        if not self.status_var.get():
+            self.status_var.set(f"Đang theo dõi {len(rows)} hồ sơ có 2FA")
+
+    def _copy_selected_row(self) -> None:
+        sel = self.tree.selection()
+        if not sel:
+            messagebox.showinfo("Chưa chọn dòng", "Hãy chọn 1 hồ sơ trong bảng bên trên.", parent=self)
+            return
+        pid = sel[0]
+        profile = self.store.get(pid)
+        if not profile:
+            return
+        if callable(self.authorize_fn) and not self.authorize_fn(profile, "lấy mã 2FA"):
+            return
+        secrets = account_vault.read_account_secrets(profile, decrypt_fn=_safe_unprotect_secret)
+        sec = secrets.get("account_2fa_secret", "").strip()
+        try:
+            otp, rem = account_vault.generate_totp(sec)
+        except ValueError as exc:
+            messagebox.showerror("2FA Secret không hợp lệ", str(exc), parent=self)
+            return
+        self.clipboard_clear()
+        self.clipboard_append(otp)
+        self.update_idletasks()
+        self.status_var.set(f"Đã copy OTP {otp} (còn {rem}s) — {profile.get('name', '')}")
+
+    def _tick(self) -> None:
+        with contextlib.suppress(Exception):
+            if not self.winfo_exists():
+                return
+            self._update_quick_preview()
+            self._refresh_table()
+            self._after_id = self.after(1000, self._tick)
 
 
 from dialogs_integrations import ExtensionLibraryDialog
@@ -4703,6 +5101,7 @@ class BrowserWorker(threading.Thread):
         self.events = events
         self.debug_port: int | None = int(debug_port) if debug_port else None
         self.ws_endpoint: str | None = None
+        self.process_pid: int | None = None
         self.start_error: str | None = None
         self.ready_event = threading.Event()
         self.stop_event = threading.Event()
@@ -4830,6 +5229,7 @@ class BrowserWorker(threading.Thread):
         command.extend(urls)
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         process = subprocess.Popen(command, creationflags=creationflags)
+        self.process_pid = int(process.pid)
         if self.debug_port:
             self.ws_endpoint = self._normalize_ws_endpoint(
                 self._probe_ws_endpoint(self.debug_port), self.debug_port
@@ -5259,6 +5659,7 @@ class CloakManager(tk.Tk):
             {"key": "synchronizer", "label": "Đồng bộ cửa sổ", "icon": "🪟", "section": "Tự động hóa"},
             {"key": "local_api", "label": "Local API", "icon": "🔌", "section": "Tự động hóa", "badge": "Tắt"},
             {"key": "workflow", "label": "Quy trình", "icon": "⚡", "section": "Tự động hóa"},
+            {"key": "authenticator_2fa", "label": "2FA Authenticator", "icon": "🔐", "section": "Tự động hóa"},
             {"key": "warmup_queue", "label": "Nuôi nick (Queue)", "icon": "🔥", "section": "Tự động hóa"},
             {"key": "content_hub", "label": "Content & Affiliate", "icon": "📝", "section": "Tự động hóa"},
             {"key": "social_hub", "label": "Video & đăng bài", "icon": "📣", "section": "Tự động hóa"},
@@ -5426,6 +5827,14 @@ class CloakManager(tk.Tk):
         )
         self.scan_accounts_button.pack(side="left", padx=(8, 0))
 
+        self.authenticator_button = ttk.Button(
+            action_bar,
+            text="🔐 2FA",
+            command=self._open_authenticator,
+            style="TButton",
+        )
+        self.authenticator_button.pack(side="left", padx=(8, 0))
+
         self.more_button = ttk.Button(
             action_bar,
             text="⋯ Thêm",
@@ -5535,6 +5944,7 @@ class CloakManager(tk.Tk):
         _add_more("clear_errors", "Xóa lỗi cũ trên danh sách", self._clear_stale_errors_ui)
         _add_more("test", "Kiểm tra proxy", self._test_profile_proxy)
         _add_more("copy_2fa", "Copy 2FA (OTP)", self._copy_2fa)
+        _add_more("authenticator_2fa", "2FA Authenticator (Quản lý OTP)", self._open_authenticator)
         _add_more("clone", "Nhân bản cấu hình", self._clone)
         _add_more("import_cookies", "Nhập Cookie", self._import_cookies)
         _add_more("export_cookies", "Xuất Cookie", self._export_cookies)
@@ -5564,6 +5974,7 @@ class CloakManager(tk.Tk):
         _add_ctx(None, "")
         _add_ctx("edit", "Sửa hồ sơ", self._edit)
         _add_ctx("copy_2fa", "Copy 2FA (OTP)", self._copy_2fa)
+        _add_ctx("authenticator_2fa", "Mở 2FA Authenticator", self._open_authenticator)
         _add_ctx("scan_accounts", "Quét tài khoản (Nhanh)", self._scan_selected_accounts_offline)
         _add_ctx("deep_scan_accounts", "Quét sâu tài khoản (CDP)", self._deep_scan_selected_accounts)
         _add_ctx("rename_with_accounts", "Gắn tên tài khoản vào tên Profile", self._rename_profiles_with_accounts)
@@ -5608,6 +6019,7 @@ class CloakManager(tk.Tk):
             "synchronizer": self._open_synchronizer,
             "local_api": self._open_api_dialog,
             "workflow": self._safe_workflow,
+            "authenticator_2fa": self._open_authenticator,
             "warmup_queue": self._open_warmup_queue,
             "content_hub": self._open_content_hub,
             "social_hub": self._open_social_hub,
@@ -5882,8 +6294,12 @@ class CloakManager(tk.Tk):
                 or str(profile.get("account_email") or "").strip()
                 or str(profile.get("account_username") or "").strip()
                 or raw_summary
-                or "—"
+                or ""
             )
+            if str(profile.get("account_2fa_secret") or "").strip():
+                accounts_display = f"{accounts_display} · [2FA]" if accounts_display else "[2FA]"
+            elif not accounts_display:
+                accounts_display = "—"
             status_text = self._profile_status(profile)
             stripe_tag = "even" if index % 2 == 0 else "odd"
             status_tag = self._status_tag(status_text)
@@ -6858,7 +7274,10 @@ class CloakManager(tk.Tk):
             secret = secrets.get("account_2fa_secret", "").strip()
             if not secret:
                 return {"ok": False, "status_code": 400, "error": "Profile has no 2FA secret configured"}
-            otp, remaining = account_vault.generate_totp(secret)
+            try:
+                otp, remaining = account_vault.generate_totp(secret)
+            except ValueError as exc:
+                return {"ok": False, "status_code": 400, "error": f"Invalid 2FA secret: {exc}"}
             return {"ok": True, "profile_id": profile_id, "otp": otp, "seconds_remaining": remaining}
 
         return self._run_on_ui_thread(_otp)
@@ -7676,11 +8095,84 @@ class CloakManager(tk.Tk):
             stop_fn=self._stop_api_server,
         )
 
+    @staticmethod
+    def _strip_browser_title_suffix(title: str) -> str:
+        t = str(title or "").strip()
+        for suffix in (" - Chromium", " - Google Chrome", " - Microsoft Edge", " - Brave", " - Opera"):
+            if t.endswith(suffix):
+                return t[: -len(suffix)].strip()
+        return t
+
+    def _resolve_hwnd_debug_ports(
+        self,
+        windows: list[synchronizer.WindowInfo] | None = None,
+    ) -> dict[int, int]:
+        win_list = windows if windows is not None else synchronizer.enumerate_cloakbrowser_windows()
+        alive_workers = [w for w in self.workers.values() if w.is_alive() and w.debug_port]
+        if not win_list or not alive_workers:
+            return {}
+
+        mapping: dict[int, int] = {}
+        matched_ports: set[int] = set()
+        # Pass 1: exact root process PID match (standalone Chrome windows)
+        pid_to_port = {int(w.process_pid): int(w.debug_port) for w in alive_workers if w.process_pid and w.debug_port}
+        unmatched_wins: list[synchronizer.WindowInfo] = []
+        for win in win_list:
+            port = pid_to_port.get(int(win.pid))
+            if port:
+                mapping[int(win.hwnd)] = port
+                matched_ports.add(port)
+            else:
+                unmatched_wins.append(win)
+
+        # Pass 2: page title matching via /json/list for Playwright proxy workers or child windows
+        remaining_ports = [int(w.debug_port) for w in alive_workers if w.debug_port and int(w.debug_port) not in matched_ports]
+        if unmatched_wins and remaining_ports:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            port_titles: dict[int, list[str]] = {}
+            for port in remaining_ports:
+                try:
+                    with opener.open(f"http://127.0.0.1:{port}/json/list", timeout=0.4) as resp:
+                        targets = json.loads(resp.read().decode("utf-8"))
+                    if isinstance(targets, list):
+                        port_titles[port] = [
+                            str(item.get("title") or "").strip()
+                            for item in targets
+                            if isinstance(item, dict) and item.get("type") == "page"
+                        ]
+                except Exception:
+                    continue
+
+            still_unmatched_wins: list[synchronizer.WindowInfo] = []
+            for win in unmatched_wins:
+                clean_title = self._strip_browser_title_suffix(win.title)
+                found_port = None
+                for port in list(remaining_ports):
+                    titles = port_titles.get(port, [])
+                    if clean_title and any(t and (t == clean_title or t in clean_title or clean_title in t) for t in titles):
+                        found_port = port
+                        break
+                if found_port is not None:
+                    mapping[int(win.hwnd)] = found_port
+                    remaining_ports.remove(found_port)
+                else:
+                    still_unmatched_wins.append(win)
+
+            if len(still_unmatched_wins) == 1 and len(remaining_ports) == 1:
+                mapping[int(still_unmatched_wins[0].hwnd)] = remaining_ports[0]
+
+        return mapping
+
     def _open_synchronizer(self) -> None:
         def _broadcast_url(url: str, _slaves: list[int]) -> int:
             return self.window_synchronizer.broadcast_url_hotkey(url)
 
-        SynchronizerDialog(self, self.window_synchronizer, broadcast_url_fn=_broadcast_url)
+        SynchronizerDialog(
+            self,
+            self.window_synchronizer,
+            broadcast_url_fn=_broadcast_url,
+            debug_port_map_fn=self._resolve_hwnd_debug_ports,
+        )
 
     def _open_extensions(self) -> None:
         ExtensionLibraryDialog(self, self.store, on_assigned=self._refresh)
@@ -7712,6 +8204,17 @@ class CloakManager(tk.Tk):
             profile_name=profile.get("name", ""),
         )
         self.status_var.set(f"Đã copy OTP 2FA: {otp} (còn {remaining}s) — {profile.get('name', '')}")
+
+    def _open_authenticator(self) -> None:
+        dlg = AuthenticatorDialog(
+            self,
+            self.store,
+            authorize_fn=self._authorize_profile,
+            on_updated=lambda pid: self._refresh(pid),
+        )
+        sel = self._selected_id()
+        if sel:
+            dlg.select_profile_id(sel)
 
     def _open_content_hub(self) -> None:
         if not self._require("profile.view"):

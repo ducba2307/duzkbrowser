@@ -143,6 +143,47 @@ class TestWave4GuiDialogs(BaseTkWave4Test):
                 finally:
                     dlg.destroy()
 
+    def test_2fa_authenticator_dialog_and_profile_tab4_upgrade(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            store = core.ProfileStore(tpath / "profiles.json")
+            p1 = store.create_many([{"name": "FB Profile 01", "platform": "Facebook"}])[0]
+            with (
+                patch.object(core, "DATA_ROOT", tpath),
+                patch.object(app.ProfileDialog, "_check_uniqueness"),
+                patch.object(app.ProfileDialog, "wait_visibility"),
+                patch.object(app.ProfileDialog, "_center"),
+                patch.object(app.messagebox, "showerror"),
+                patch.object(app.messagebox, "showwarning"),
+            ):
+                auth_dlg = app.AuthenticatorDialog(self.root, store)
+                try:
+                    auth_dlg.input_var.set("jbsw y3dp-ehpk 3pxp")
+                    self.assertNotIn("Không hợp lệ", auth_dlg.live_otp_var.get())
+                    self.assertIn("Còn", auth_dlg.live_rem_var.get())
+
+                    auth_dlg.input_var.set("otpauth://totp/FB:acc@demo.com?secret=GEZDGNBVGY3TQOJQ&issuer=Facebook")
+                    auth_dlg.select_profile_id(p1["id"])
+                    auth_dlg._save_to_profile()
+                    saved_p1 = store.get(p1["id"])
+                    assert saved_p1 is not None
+                    self.assertEqual(saved_p1["account_email"], "acc@demo.com")
+                    self.assertTrue(bool(saved_p1["account_2fa_secret"]))
+                    self.assertIn(p1["id"], auth_dlg.tree.get_children())
+                finally:
+                    auth_dlg.destroy()
+
+                p_store = core.ProxyStore(tpath / "proxies.json")
+                pdlg = app.ProfileDialog(self.root, p_store, profile=store.get(p1["id"]))
+                try:
+                    pdlg.quick_account_paste_var.set("1000999|Pass123!|JBSWY3DPEHPK3PXP")
+                    pdlg._apply_quick_account_paste()
+                    self.assertEqual(pdlg.account_username_var.get(), "1000999")
+                    self.assertEqual(pdlg.account_2fa_secret_var.get(), "JBSWY3DPEHPK3PXP")
+                    self.assertIn("OTP trực tiếp:", pdlg.otp_preview_var.get())
+                finally:
+                    pdlg.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()

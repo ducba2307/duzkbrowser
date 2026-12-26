@@ -860,7 +860,7 @@ REAL_DEVICE_CONFIGS: list[dict[str, Any]] = [
 # Coherent hardware matrix pools for collision-free procedural synthesis across 100+ profiles
 _SYNTH_DESKTOP_POOLS: dict[str, dict[str, Any]] = {
     "windows": {
-        "brands": ("Chrome", "Edge", "Brave", "Opera"),
+        "brands": ("Chrome", "Chrome", "Edge"),
         "platform_versions": ("15.0.0", "14.0.0", "13.0.0", "10.0.0"),
         "gpus": (
             ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
@@ -1346,13 +1346,21 @@ def check_profile_uniqueness(
     if width is not None and height is not None and device_mode == "desktop":
         if width < 800 or height < 600:
             warnings.append(f"Màn hình Desktop {width}x{height} quá nhỏ, dễ gây bất thường.")
+        elif width < height:
+            warnings.append(f"Màn hình Desktop {width}x{height} bị xoay dọc (Width < Height).")
+
+    if width is not None and height is not None and device_mode in ("mobile_ios", "mobile_android"):
+        if width > height:
+            warnings.append(f"Màn hình Mobile {width}x{height} đang xoay ngang (Width > Height).")
 
     dpr = _to_float(profile.get("fp_dpr"))
     if dpr is not None and device_mode == "desktop" and (dpr < 0.75 or dpr > 3.0):
         warnings.append(f"Tỷ lệ DPR Desktop = {dpr:g} nằm ngoài dải phổ biến (0.75 - 3.0).")
 
     raw_taskbar = profile.get("fp_taskbar_height")
-    if raw_taskbar not in (None, "", "auto"):
+    if raw_taskbar not in (None, "", "auto") and persona != "windows":
+        warnings.append(f"Persona '{persona}' không dùng cấu hình chiều cao Taskbar Windows.")
+    elif raw_taskbar not in (None, "", "auto"):
         tb = _to_int(raw_taskbar)
         if raw_taskbar not in (0, "0") and tb is None:
             warnings.append(f"Chiều cao Taskbar '{raw_taskbar}' không hợp lệ.")

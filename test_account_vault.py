@@ -276,6 +276,36 @@ class TestAccountFieldHelpers(unittest.TestCase):
         self.assertFalse(empty_summary["has_2fa"])
         self.assertEqual(empty_summary["account_status"], "")
 
+    def test_otpauth_uri_and_bundle_parsing_and_team_totp_tolerance(self) -> None:
+        import team_core
+
+        uri = f"otpauth://totp/Facebook:creator%40demo.com?secret={RFC6238_SHA1_SECRET}&issuer=Facebook&digits=6&period=30"
+        parsed = av.parse_otpauth_uri(uri)
+        self.assertEqual(parsed["secret"], RFC6238_SHA1_SECRET)
+        self.assertEqual(parsed["issuer"], "Facebook")
+        self.assertEqual(av.normalize_totp_secret(uri), RFC6238_SHA1_SECRET)
+
+        otp, _ = av.generate_totp(uri, for_time=1234567890)
+        self.assertEqual(otp, "005924")
+
+        with self.assertRaises(ValueError):
+            av.normalize_totp_secret("otpauth://hotp/Demo?secret=JBSWY3DPEHPK3PXP")
+        with self.assertRaises(ValueError):
+            av.normalize_totp_secret("otpauth://totp/Demo?issuer=FB")
+
+        bundle = av.parse_account_bundle("1000123456789|MyPass!99|jbsw y3dp-ehpk 3pxp|backup@mail.com")
+        self.assertEqual(bundle["account_username"], "1000123456789")
+        self.assertEqual(bundle["account_password"], "MyPass!99")
+        self.assertEqual(bundle["account_2fa_secret"], "JBSWY3DPEHPK3PXP")
+        self.assertEqual(bundle["account_recovery_email"], "backup@mail.com")
+
+        uri_bundle = av.parse_account_bundle(uri)
+        self.assertEqual(uri_bundle["account_email"], "creator@demo.com")
+        self.assertEqual(uri_bundle["account_2fa_secret"], RFC6238_SHA1_SECRET)
+
+        raw = team_core._decode_totp_secret("jbsw y3dp-ehpk 3pxp")
+        self.assertGreater(len(raw), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

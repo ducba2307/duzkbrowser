@@ -9,7 +9,8 @@ import hmac
 import re
 import struct
 import time
-from typing import Callable
+import urllib.parse
+from typing import Any, Callable
 
 ACCOUNT_STATUSES: tuple[str, ...] = (
     "Live",
@@ -66,15 +67,122 @@ def _decode_base32_secret(cleaned: str) -> bytes:
     return raw
 
 
+def parse_otpauth_uri(uri: str) -> dict[str, Any]:
+    """Parse an ``otpauth://totp/...`` URI into ``secret``, ``label``, ``issuer``, ``digits``, ``period``."""
+    raw = str(uri or "").strip()
+    parsed = urllib.parse.urlparse(raw)
+    if parsed.scheme.lower() != "otpauth":
+        raise ValueError("URI phải bắt đầu bằng otpauth://")
+    otp_type = (parsed.netloc or "").strip().lower()
+    if otp_type != "totp":
+        raise ValueError(f"Chỉ hỗ trợ otpauth://totp (nhận '{otp_type or 'unknown'}').")
+    qs = urllib.parse.parse_qs(parsed.query)
+    raw_secret = (qs.get("secret") or [""])[0]
+    cleaned = _WHITESPACE_OR_HYPHEN_RE.sub("", raw_secret).upper()
+    if not cleaned:
+        raise ValueError("URI otpauth:// thiếu tham số secret.")
+    _decode_base32_secret(cleaned)
+    label = urllib.parse.unquote(parsed.path.lstrip("/")).strip()
+    issuer = str((qs.get("issuer") or [""])[0]).strip()
+    if not issuer and ":" in label:
+        issuer = label.split(":", 1)[0].strip()
+    digits = 6
+    with_digits = (qs.get("digits") or [""])[0].strip()
+    if with_digits.isdigit() and 1 <= int(with_digits) <= 10:
+        digits = int(with_digits)
+    period = 30
+    with_period = (qs.get("period") or [""])[0].strip()
+    if with_period.isdigit() and int(with_period) > 0:
+        period = int(with_period)
+    return {
+        "secret": cleaned,
+        "label": label,
+        "issuer": issuer,
+        "digits": digits,
+        "period": period,
+    }
+
+
 def normalize_totp_secret(secret: str) -> str:
-    """Strip spaces/hyphens, uppercase, and validate a Base32 TOTP secret."""
+    """Normalize Base32 or ``otpauth://totp/...`` secret and validate RFC 4648 decoding."""
     if not isinstance(secret, str):
         raise ValueError("Secret TOTP phải là chuỗi.")
-    cleaned = _WHITESPACE_OR_HYPHEN_RE.sub("", secret).upper()
+    stripped = secret.strip()
+    if stripped.lower().startswith("otpauth://"):
+        return str(parse_otpauth_uri(stripped)["secret"])
+    cleaned = _WHITESPACE_OR_HYPHEN_RE.sub("", stripped).upper()
     if not cleaned:
         raise ValueError("Secret TOTP không được để trống.")
     _decode_base32_secret(cleaned)
     return cleaned
+
+
+def parse_account_bundle(raw: str) -> dict[str, str]:
+    """Parse pasted account strings like ``uid|pass|2fa``, ``email|pass|2fa|rec``, or ``otpauth://``."""
+    text = str(raw or "").strip()
+    out = {
+        "account_username": "",
+        "account_email": "",
+        "account_password": "",
+        "account_2fa_secret": "",
+        "account_recovery_email": "",
+    }
+    if not text:
+        return out
+    first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+    if not first_line:
+        return out
+    if first_line.lower().startswith("otpauth://"):
+        info = parse_otpauth_uri(first_line)
+        out["account_2fa_secret"] = str(info["secret"])
+        label = str(info.get("label") or "")
+        ident = label.split(":", 1)[1].strip() if ":" in label else label
+        if "@" in ident:
+            out["account_email"] = ident
+        elif ident:
+            out["account_username"] = ident
+        return out
+
+    if "|" in first_line:
+        parts = [p.strip() for p in first_line.split("|")]
+    elif "\t" in first_line:
+        parts = [p.strip() for p in first_line.split("\t")]
+    elif first_line.count(":") >= 2 and "://" not in first_line:
+        parts = [p.strip() for p in first_line.split(":")]
+    else:
+        parts = [first_line]
+
+    if len(parts) == 1:
+        out["account_2fa_secret"] = normalize_totp_secret(parts[0])
+        return out
+
+    ident = parts[0]
+    if "@" in ident:
+        out["account_email"] = ident
+    elif ident:
+        out["account_username"] = ident
+    if len(parts) >= 2 and parts[1]:
+        out["account_password"] = parts[1]
+    # Look for a valid Base32 / otpauth token in remaining columns (skip short numeric noise if cookie follows)
+    for tok in parts[2:]:
+        if not tok:
+            continue
+        if tok.lower().startswith("otpauth://"):
+            out["account_2fa_secret"] = normalize_totp_secret(tok)
+            continue
+        if not out["account_2fa_secret"]:
+            cleaned = _WHITESPACE_OR_HYPHEN_RE.sub("", tok).upper()
+            if len(cleaned) >= 16 and re.fullmatch(r"[A-Z2-7=]+", cleaned):
+                try:
+                    out["account_2fa_secret"] = normalize_totp_secret(cleaned)
+                    continue
+                except ValueError:
+                    pass
+        if "@" in tok and not out["account_recovery_email"]:
+            out["account_recovery_email"] = tok
+    if not out["account_2fa_secret"] and len(parts) >= 3:
+        out["account_2fa_secret"] = normalize_totp_secret(parts[2])
+    return out
 
 
 def generate_totp(
