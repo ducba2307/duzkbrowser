@@ -2753,6 +2753,7 @@ class ProxyManagerDialog(tk.Toplevel):
         )
         self.test_all_button.pack(side="left", padx=(8, 0))
         ttk.Button(buttons, text="Nhập CSV", command=self._import_csv).pack(side="left", padx=(8, 0))
+        ttk.Button(buttons, text="Nhập & Gán (1-1)", command=self._bulk_assign_1to1).pack(side="left", padx=(8, 0))
         ttk.Button(buttons, text="Xóa", command=self._delete).pack(side="left", padx=(8, 0))
         ttk.Button(buttons, text="Đóng", command=self.destroy).pack(side="right")
         self.status_var = tk.StringVar(value="Sẵn sàng")
@@ -2804,6 +2805,31 @@ class ProxyManagerDialog(tk.Toplevel):
             item = self.store.upsert(dialog.result)
             core.audit("proxy.create_sticky", detail=item.get("name", ""))
             self._refresh(item["id"])
+
+    def _bulk_assign_1to1(self) -> None:
+        import dialogs_ops
+
+        profile_store = getattr(self.master, "store", None)
+        if profile_store is None:
+            profile_store = core.ProfileStore()
+        selected_ids: list[str] = []
+        if hasattr(self.master, "tree"):
+            with suppress(Exception):
+                selected_ids = list(self.master.tree.selection())
+
+        def _after(_res) -> None:
+            self._refresh()
+            if hasattr(self.master, "_refresh"):
+                with suppress(Exception):
+                    self.master._refresh()
+
+        dialogs_ops.BulkProxyAssignDialog(
+            self,
+            profile_store,
+            self.store,
+            selected_profile_ids=selected_ids,
+            on_done=_after,
+        )
 
     def _edit(self) -> None:
         item = self._selected()
@@ -3629,6 +3655,7 @@ class SafeWorkflowDialog(tk.Toplevel):
         "assert_health": ("platform", "", "Tham số 1: Nền tảng (Facebook, TikTok, YouTube hoặc trống)"),
         "if_url_contains": ("substring", "steps", "Tham số 1: Từ khóa URL | Tham số 2: JSON mảng bước con"),
         "retry": ("attempts", "steps", "Tham số 1: Số lần thử lại (1..10) | Tham số 2: JSON mảng bước con"),
+        "fill_2fa": ("selector", "secret", "Tham số 1: Selector ô OTP (để trống = tự nhận) | Tham số 2: Secret 2FA (để trống = lấy của hồ sơ)"),
     }
 
     def __init__(
@@ -5258,7 +5285,13 @@ class BrowserWorker(threading.Thread):
                 if not payload:
                     continue
                 wf_steps = payload["steps"] if isinstance(payload, dict) else payload
-                wf_vars = payload.get("variables") if isinstance(payload, dict) else None
+                wf_vars = dict(payload.get("variables") or {}) if isinstance(payload, dict) else {}
+                with suppress(Exception):
+                    sec_2fa = account_vault.read_account_secrets(self.profile, decrypt_fn=_safe_unprotect_secret).get("account_2fa_secret", "").strip()
+                    if sec_2fa:
+                        wf_vars.setdefault("account_2fa_secret", sec_2fa)
+                        otp_val, _rem = account_vault.generate_totp(sec_2fa)
+                        wf_vars.setdefault("otp", otp_val)
                 done_event = payload.get("done_event") if isinstance(payload, dict) else None
                 result_box = payload.get("result_box") if isinstance(payload, dict) else None
                 wf_logs: list[str] = []
@@ -5654,6 +5687,7 @@ class CloakManager(tk.Tk):
     def _build_nav_items(self) -> list[dict]:
         items: list[dict] = [
             {"key": "profiles", "label": "Hồ sơ", "icon": "🌐", "section": "Chính"},
+            {"key": "ops_dashboard", "label": "Tổng quan", "icon": "📊", "section": "Chính"},
             {"key": "proxies", "label": "Proxy", "icon": "🛡️", "section": "Chính"},
             {"key": "extensions", "label": "Extensions", "icon": "🧩", "section": "Chính"},
             {"key": "synchronizer", "label": "Đồng bộ cửa sổ", "icon": "🪟", "section": "Tự động hóa"},
@@ -5835,6 +5869,14 @@ class CloakManager(tk.Tk):
         )
         self.authenticator_button.pack(side="left", padx=(8, 0))
 
+        self.ops_dashboard_button = ttk.Button(
+            action_bar,
+            text="📊 Tổng quan",
+            command=self._open_ops_dashboard,
+            style="TButton",
+        )
+        self.ops_dashboard_button.pack(side="left", padx=(8, 0))
+
         self.more_button = ttk.Button(
             action_bar,
             text="⋯ Thêm",
@@ -5945,6 +5987,7 @@ class CloakManager(tk.Tk):
         _add_more("test", "Kiểm tra proxy", self._test_profile_proxy)
         _add_more("copy_2fa", "Copy 2FA (OTP)", self._copy_2fa)
         _add_more("authenticator_2fa", "2FA Authenticator (Quản lý OTP)", self._open_authenticator)
+        _add_more("notify_settings", "Thông báo Telegram / Webhook", self._open_notifications)
         _add_more("clone", "Nhân bản cấu hình", self._clone)
         _add_more("import_cookies", "Nhập Cookie", self._import_cookies)
         _add_more("export_cookies", "Xuất Cookie", self._export_cookies)
@@ -6014,6 +6057,7 @@ class CloakManager(tk.Tk):
     def _on_nav_select(self, key: str) -> None:
         handlers = {
             "profiles": lambda: None,
+            "ops_dashboard": self._open_ops_dashboard,
             "proxies": self._proxy_manager,
             "extensions": self._open_extensions,
             "synchronizer": self._open_synchronizer,
@@ -8215,6 +8259,26 @@ class CloakManager(tk.Tk):
         sel = self._selected_id()
         if sel:
             dlg.select_profile_id(sel)
+
+    def _open_notifications(self) -> None:
+        import dialogs_ops
+
+        dialogs_ops.NotificationSettingsDialog(self)
+
+    def _open_ops_dashboard(self) -> None:
+        import dialogs_ops
+
+        dialogs_ops.OperationsDashboardDialog(
+            self,
+            self.store,
+            self.proxy_store,
+            on_open_warmup=self._open_warmup_queue,
+            on_open_proxies=self._proxy_manager,
+            on_open_content=self._open_content_hub,
+            on_open_social=self._open_social_hub,
+            on_open_2fa=self._open_authenticator,
+            on_open_notify=self._open_notifications,
+        )
 
     def _open_content_hub(self) -> None:
         if not self._require("profile.view"):

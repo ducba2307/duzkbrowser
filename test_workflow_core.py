@@ -100,6 +100,7 @@ class TestValidateWorkflowSteps(unittest.TestCase):
                 "assert_health",
                 "if_url_contains",
                 "retry",
+                "fill_2fa",
             },
         )
 

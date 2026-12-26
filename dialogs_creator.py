@@ -608,6 +608,7 @@ class ContentAffiliateDialog(tk.Toplevel):
         btn_row = ttk.Frame(builder)
         btn_row.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 6))
         ttk.Button(btn_row, text="🔗 Tạo Link Tracking", style="Accent.TButton", command=self._build_tracked_url).pack(side="left")
+        ttk.Button(btn_row, text="⚡ Đẩy sang Đăng bài (1-chạm)", command=self._push_affiliate_to_publisher).pack(side="left", padx=(8, 0))
         ttk.Button(btn_row, text="📋 Copy Link", command=self._copy_tracked_url).pack(side="right")
 
         ttk.Entry(builder, textvariable=self.a_tracked_url_var, state="readonly").grid(
@@ -740,6 +741,8 @@ class ContentAffiliateDialog(tk.Toplevel):
         self.pub_media_var = tk.StringVar()
         self.pub_content_picker_var = tk.StringVar()
         self.pub_link_picker_var = tk.StringVar()
+        self.pub_aff_in_comment_var = tk.BooleanVar(value=True)
+        self.pub_auto_publish_var = tk.BooleanVar(value=False)
 
         picker_bar = ttk.LabelFrame(parent, text="Nạp nhanh từ Kho Content & Link Affiliate", padding=6)
         picker_bar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
@@ -801,8 +804,21 @@ class ContentAffiliateDialog(tk.Toplevel):
         self.pub_caption_text = tk.Text(parent, height=5, wrap="word")
         self.pub_caption_text.grid(row=6, column=1, sticky="ew", pady=4)
 
+        pub_opts = ttk.Frame(parent)
+        pub_opts.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(2, 4))
+        ttk.Checkbutton(
+            pub_opts,
+            text="Đưa link Affiliate xuống Comment đầu (chống bóp reach)",
+            variable=self.pub_aff_in_comment_var,
+        ).pack(side="left")
+        ttk.Checkbutton(
+            pub_opts,
+            text="Tự bấm Đăng (Auto-Publish)",
+            variable=self.pub_auto_publish_var,
+        ).pack(side="left", padx=(16, 0))
+
         btn_row = ttk.Frame(parent)
-        btn_row.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(6, 6))
+        btn_row.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(4, 6))
         ttk.Button(btn_row, text="Xem trước (Render Spintax + Sub-ID)", command=self._preview_publish_pkg).pack(side="left")
         ttk.Button(btn_row, text="Copy Caption", command=self._copy_publish_caption).pack(side="left", padx=(8, 0))
         ttk.Button(
@@ -812,10 +828,10 @@ class ContentAffiliateDialog(tk.Toplevel):
             command=self._launch_publish_cdp,
         ).pack(side="right")
 
-        ttk.Label(parent, text="Bản xem trước sau khi render:").grid(row=8, column=0, columnspan=2, sticky="w")
+        ttk.Label(parent, text="Bản xem trước sau khi render:").grid(row=9, column=0, columnspan=2, sticky="w")
         self.pub_preview_text = tk.Text(parent, height=6, wrap="word", state="disabled")
-        self.pub_preview_text.grid(row=9, column=0, columnspan=2, sticky="nsew", pady=(4, 0))
-        parent.rowconfigure(9, weight=1)
+        self.pub_preview_text.grid(row=10, column=0, columnspan=2, sticky="nsew", pady=(4, 0))
+        parent.rowconfigure(10, weight=1)
 
     def _apply_pub_content_picker(self, item_id: str | None = None) -> dict | None:
         item = (
@@ -928,6 +944,33 @@ class ContentAffiliateDialog(tk.Toplevel):
         self._analytics_thread = t
         t.start()
 
+    def _push_affiliate_to_publisher(self) -> None:
+        base_url = self.a_base_url_var.get().strip()
+        if not base_url:
+            messagebox.showwarning("Thiếu Link Affiliate", "Hãy chọn hoặc nhập URL gốc trước khi đẩy sang Đăng bài.", parent=self)
+            return
+        name = self.a_name_var.get().strip() or "Sản phẩm hot"
+        prof = self._current_profile() or {"id": "", "name": "Profile"}
+        batch = creator_ops.build_affiliate_campaign_batch(
+            {"name": name, "base_url": base_url},
+            [prof],
+            platform=self.pub_platform_var.get() or "Facebook",
+            affiliate_in_comment=bool(self.pub_aff_in_comment_var.get()),
+        )
+        self.pub_title_var.set(name[:95])
+        self.pub_aff_url_var.set(base_url)
+        self.pub_hashtags_var.set("#affiliate #review #dealhot")
+        self.pub_caption_text.delete("1.0", "end")
+        if batch:
+            self.pub_caption_text.insert(
+                "1.0",
+                f"{{Deal hời hôm nay|Review nhanh|Gợi ý cực ngon}} cho anh em đang tìm {name}! "
+                + ("{Link mua mình để ở bình luận đầu nhé 👇|Xem ưu đãi dưới comment 👇}" if self.pub_aff_in_comment_var.get() else ""),
+            )
+        self.notebook.select(2)
+        self._preview_publish_pkg()
+        self.status_var.set(f"Đã đẩy nhanh “{name}” sang tab Đăng bài đa kênh.")
+
     def _build_current_publish_pkg(self) -> dict:
         prof = self._current_profile() or {"id": "", "name": "Profile"}
         media = [p.strip() for p in self.pub_media_var.get().split(";") if p.strip()]
@@ -939,6 +982,7 @@ class ContentAffiliateDialog(tk.Toplevel):
             affiliate_base_url=self.pub_aff_url_var.get().strip(),
             hashtags=self.pub_hashtags_var.get().strip(),
             media_paths=media,
+            affiliate_in_comment=bool(self.pub_aff_in_comment_var.get()),
         )
 
     def _preview_publish_pkg(self) -> dict | None:
@@ -951,6 +995,8 @@ class ContentAffiliateDialog(tk.Toplevel):
         if pkg.get("title"):
             lines.append(f"Tiêu đề: {pkg['title']}")
         lines.append(pkg.get("caption") or "")
+        if pkg.get("first_comment"):
+            lines.append(f"\n💬 Comment đầu (Affiliate):\n{pkg['first_comment']}")
         if pkg.get("media_paths"):
             lines.append(f"\nMedia ({len(pkg['media_paths'])}): {', '.join(Path(m).name for m in pkg['media_paths'])}")
         lines.append(f"\nGhi chú: {pkg.get('notes')}")
@@ -996,18 +1042,29 @@ class ContentAffiliateDialog(tk.Toplevel):
 
         self.status_var.set(f"Đang mở {pkg['platform']} và nạp bài đăng cho “{prof.get('name')}”…")
 
+        auto_pub = bool(self.pub_auto_publish_var.get())
+        auto_cmt = bool(self.pub_aff_in_comment_var.get()) and auto_pub
+
         def _work() -> None:
             try:
                 if worker is not None:
                     worker.ready_event.wait(timeout=25.0)
                 port = worker.debug_port if worker else None
                 ws = worker.ws_endpoint if worker else None
-                res = creator_ops.prepare_publish_via_cdp(debug_port=port, ws_endpoint=ws, package=pkg)
+                res = creator_ops.prepare_publish_via_cdp(
+                    debug_port=port,
+                    ws_endpoint=ws,
+                    package=pkg,
+                    auto_publish=auto_pub,
+                    auto_comment_affiliate=auto_cmt,
+                )
                 health_st = (res.get("health") or {}).get("status", "Live")
                 msg = (
                     f"Đã mở {res['platform']} ({health_st}) · "
                     f"File: {'OK' if res['file_uploaded'] else 'Chọn tay'} · "
                     f"Caption: {'Đã điền' if res['caption_filled'] else 'Đã copy clipboard'}"
+                    + (" · Đã bấm Đăng" if res.get("published") else "")
+                    + (" · Đã Comment Aff" if res.get("comment_posted") else "")
                 )
                 self._safe_ui_call(lambda msg=msg: self.status_var.set(msg))
             except Exception as exc:
@@ -1333,6 +1390,25 @@ class ContentAffiliateDialog(tk.Toplevel):
         if not self.profiles:
             messagebox.showwarning("Chưa có hồ sơ", "Không có hồ sơ nào khả dụng để chạy chiến dịch.", parent=self)
             return
+
+        # Warn before multi-account seeding on shared / direct IP
+        try:
+            px_store = core.ProxyStore()
+            target_pids = set(camp.get("profile_ids") or [])
+            batch_profs = [p for p in self.profiles if not target_pids or p.get("id") in target_pids]
+            ip_audit = creator_ops.audit_ip_isolation(batch_profs, px_store.proxies)
+            if ip_audit.get("risk_level") == "high" and len(batch_profs) >= 2:
+                proceed = messagebox.askyesno(
+                    "Cảnh báo chung IP khi Seeding",
+                    f"{ip_audit['summary']}\n\n"
+                    "Chạy seeding nhiều nick trên cùng 1 IP dễ bị khóa hàng loạt/checkpoint.\n"
+                    "Bạn vẫn muốn tiếp tục chạy chiến dịch?",
+                    parent=self,
+                )
+                if not proceed:
+                    return
+        except Exception:
+            pass
 
         auto_submit = bool(self.camp_auto_submit_var.get())
         self._camp_stop_event.clear()
@@ -2114,6 +2190,7 @@ class WarmupQueueDialog(tk.Toplevel):
         ttk.Spinbox(sched_bar, from_=1, to=32, textvariable=self.sched_max_var, width=4, state="readonly").pack(side="left", padx=(4, 4))
         ttk.Label(sched_bar, text="hồ sơ/ngày").pack(side="left", padx=(0, 12))
         ttk.Button(sched_bar, text="Lưu lịch", command=self._save_warmup_schedule).pack(side="left")
+        ttk.Button(sched_bar, text="🔔 Thông báo", command=self._open_notify_settings).pack(side="left", padx=(6, 0))
         ttk.Label(sched_bar, textvariable=self.sched_info_var, style="Muted.TLabel").pack(side="right")
 
         # Queue table
@@ -2357,6 +2434,16 @@ class WarmupQueueDialog(tk.Toplevel):
                 )
                 if health_verdict.get("status") != "Live":
                     self._ui_queue.put(("health_alert", pid, health_verdict))
+                    with contextlib.suppress(Exception):
+                        import notifier
+
+                        notifier.notify_event(
+                            "checkpoint",
+                            f"Cảnh báo nick {health_verdict.get('status')} — {pname}",
+                            f"Nền tảng: {profile.get('platform') or 'Khác'}\nLý do: {health_verdict.get('reason') or ''}",
+                            level="error",
+                            details={"profile_id": pid, "health": health_verdict},
+                        )
                 elif res.get("ok"):
                     warmed_at = datetime.now().isoformat(timespec="seconds")
                     self._ui_queue.put(("warmed", pid, warmed_at))
@@ -2380,6 +2467,16 @@ class WarmupQueueDialog(tk.Toplevel):
                     stop_event=self._stop_event,
                     on_progress=_on_progress,
                 )
+                with contextlib.suppress(Exception):
+                    import notifier
+
+                    notifier.notify_event(
+                        "warmup",
+                        "Hoàn tất hàng đợi nuôi nick",
+                        f"Tổng: {summary.get('total', 0)} · Thành công: {summary.get('ok', 0)} · Lỗi: {summary.get('failed', 0)}",
+                        level="success" if not summary.get("failed") else "warning",
+                        details=summary,
+                    )
                 self._ui_queue.put(("done", "", summary))
             except Exception as exc:
                 self._ui_queue.put(("error", "", str(exc)))
@@ -2415,6 +2512,11 @@ class WarmupQueueDialog(tk.Toplevel):
             f"Đã lưu lịch nuôi tự động: {'BẬT' if saved['enabled'] else 'TẮT'} lúc {saved['daily_time']} "
             f"(tối đa {saved['max_profiles_per_run']} hồ sơ/ngày)."
         )
+
+    def _open_notify_settings(self) -> None:
+        import dialogs_ops
+
+        dialogs_ops.NotificationSettingsDialog(self)
 
     def _sync_platforms_from_detected(self) -> None:
         res = creator_ops.sync_platforms_from_detected_accounts(self.store)

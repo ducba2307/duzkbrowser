@@ -24,7 +24,7 @@ from contextlib import suppress
 from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 from xlsx_lite import read_dicts as read_xlsx_dicts
 from xlsx_lite import write_table as write_xlsx_table
@@ -1762,6 +1762,117 @@ def repair_data_health(
         "snapshot": str(snapshot) if snapshot else "",
         "repaired": repaired,
         "count": len(repaired),
+    }
+
+
+def parse_proxy_lines(raw_text: str) -> list[dict[str, str]]:
+    """Parse bulk proxy lines (host:port, host:port:user:pass, or URL) into normalized dicts."""
+    items: list[dict[str, str]] = []
+    for raw_line in str(raw_text or "").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        server = ""
+        username = ""
+        password = ""
+        if "://" in line:
+            parsed = urlparse(line)
+            if not parsed.hostname or not parsed.port:
+                continue
+            scheme = (parsed.scheme or "http").lower()
+            server = f"{scheme}://{parsed.hostname}:{parsed.port}"
+            username = unquote(parsed.username or "")
+            password = unquote(parsed.password or "")
+        else:
+            parts = line.split(":")
+            if len(parts) == 2 and parts[1].isdigit():
+                server = f"http://{parts[0].strip()}:{parts[1].strip()}"
+            elif len(parts) >= 4 and parts[1].isdigit():
+                server = f"http://{parts[0].strip()}:{parts[1].strip()}"
+                username = parts[2].strip()
+                password = ":".join(parts[3:]).strip()
+            else:
+                norm = normalize_proxy_server(line)
+                if norm:
+                    server = norm
+        if server:
+            items.append(
+                {
+                    "proxy_server": server,
+                    "proxy_username": username,
+                    "proxy_password": password,
+                }
+            )
+    return items
+
+
+def bulk_assign_proxies(
+    profile_store: "ProfileStore",
+    proxy_store: "ProxyStore",
+    raw_lines: str = "",
+    *,
+    profile_ids: list[str] | None = None,
+    strategy: str = "one_to_one",
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Import optional proxy lines and assign proxies 1-1 or round-robin across target profiles."""
+    created_proxies: list[dict[str, Any]] = []
+    if str(raw_lines or "").strip():
+        parsed = parse_proxy_lines(raw_lines)
+        existing_by_key = {
+            (str(p.get("proxy_server") or ""), str(p.get("proxy_username") or "")): p
+            for p in proxy_store.proxies
+        }
+        for item in parsed:
+            key = (item["proxy_server"], item["proxy_username"])
+            if key in existing_by_key:
+                created_proxies.append(existing_by_key[key])
+            else:
+                rec = proxy_store.upsert(
+                    {
+                        "name": f"Proxy #{len(proxy_store.proxies) + 1}",
+                        "proxy_server": item["proxy_server"],
+                        "proxy_username": item["proxy_username"],
+                        "proxy_password": protect_secret(item["proxy_password"]) if item["proxy_password"] else "",
+                    }
+                )
+                existing_by_key[key] = rec
+                created_proxies.append(rec)
+
+    pool = created_proxies if created_proxies else list(proxy_store.proxies)
+    if not pool:
+        return {"ok": False, "imported": 0, "assigned": 0, "skipped": 0, "error": "Chưa có proxy hợp lệ để gán."}
+
+    pid_filter = set(profile_ids) if profile_ids else None
+    targets = [
+        p
+        for p in profile_store.profiles
+        if (pid_filter is None or p.get("id") in pid_filter)
+        and (overwrite or not str(p.get("proxy_id") or "").strip())
+    ]
+
+    used_ids = {str(p.get("proxy_id") or "") for p in profile_store.profiles if str(p.get("proxy_id") or "").strip()}
+    available = [px for px in pool if str(px.get("id") or "") not in used_ids] if strategy == "one_to_one" else list(pool)
+
+    assigned = 0
+    for idx, prof in enumerate(targets):
+        if strategy == "one_to_one":
+            if idx >= len(available):
+                break
+            chosen = available[idx]
+        else:
+            chosen = pool[idx % len(pool)]
+        prof["proxy_id"] = chosen["id"]
+        assigned += 1
+
+    if assigned:
+        profile_store.save()
+    return {
+        "ok": True,
+        "imported": len(created_proxies),
+        "assigned": assigned,
+        "skipped": max(0, len(targets) - assigned),
+        "total_targets": len(targets),
     }
 
 

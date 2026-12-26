@@ -27,10 +27,34 @@ from typing import Any, Callable
 import social_publish as sp
 
 GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
-TEXT_MODEL = "gemini-3.8-flash"
-VOICE_MODEL = "gemini-3.8-flash-tts"
-CLIP_MODEL = "gemini-omni-1.2-flash"
-MUSE_CLIP_MODEL = "muse-video-2.0"
+TEXT_MODEL = os.environ.get("DUZK_GEMINI_TEXT_MODEL") or "gemini-3.8-flash"
+FALLBACK_TEXT_MODEL = os.environ.get("DUZK_GEMINI_FALLBACK_TEXT_MODEL") or "gemini-2.5-flash"
+VOICE_MODEL = os.environ.get("DUZK_GEMINI_VOICE_MODEL") or "gemini-3.8-flash-tts"
+CLIP_MODEL = os.environ.get("DUZK_GEMINI_CLIP_MODEL") or "gemini-omni-1.2-flash"
+MUSE_CLIP_MODEL = os.environ.get("DUZK_MUSE_CLIP_MODEL") or "muse-video-2.0"
+
+
+def resolve_gemini_models(config_path: str | Path | None = None) -> dict[str, str]:
+    """Return active Gemini/Muse model names honoring env vars and optional data/video_models.json."""
+    models = {
+        "text": TEXT_MODEL,
+        "fallback_text": FALLBACK_TEXT_MODEL,
+        "voice": VOICE_MODEL,
+        "clip": CLIP_MODEL,
+        "muse_clip": MUSE_CLIP_MODEL,
+    }
+    if config_path:
+        path = Path(config_path)
+        if path.is_file():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    for k in models:
+                        if raw.get(k):
+                            models[k] = str(raw[k]).strip()
+            except Exception:
+                pass
+    return models
 
 CLIP_SECONDS = 5
 MAX_SCRIPTS = 20
@@ -114,6 +138,28 @@ class GeminiClient(sp.ApiClient):
             raise sp.SocialError("Google không trả về kết quả, có thể do bộ lọc nội dung. Hãy sửa kịch bản rồi thử lại.")
         return result
 
+    def _generate_content_text(self, api_key: str, model: str, prompt: str, timeout: float) -> str:
+        """Fallback to standard Gemini generateContent API when /interactions returns 404/400."""
+        data = self._call(
+            "POST",
+            f"{GEMINI_API}/models/{model}:generateContent",
+            token=api_key,
+            json={
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {
+                    "responseMimeType": "application/json",
+                    "responseSchema": SCRIPT_SCHEMA,
+                },
+            },
+            timeout=timeout,
+        )
+        candidates = data.get("candidates") or []
+        parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
+        text = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict))
+        if not text:
+            raise sp.SocialError("Google không trả về kịch bản nào. Hãy thử lại.")
+        return text
+
     def write_scripts(self, api_key: str, product: dict[str, Any], count: int) -> list[dict[str, Any]]:
         prompt = (
             f"Viết {count} kịch bản video dọc 15 đến 30 giây bằng tiếng Việt cho sản phẩm dưới đây.\n"
@@ -127,16 +173,23 @@ class GeminiClient(sp.ApiClient):
             f"Người xem: {product.get('audience') or 'người mua hàng phổ thông'}\n"
             f"Thông tin đúng:\n{product['facts']}"
         )
-        raw = self._output(
-            api_key,
-            "text",
-            {
-                "model": TEXT_MODEL,
-                "input": prompt,
-                "response_format": {"type": "text", "mime_type": "application/json", "schema": SCRIPT_SCHEMA},
-            },
-            180,
-        )
+        try:
+            raw = self._output(
+                api_key,
+                "text",
+                {
+                    "model": TEXT_MODEL,
+                    "input": prompt,
+                    "response_format": {"type": "text", "mime_type": "application/json", "schema": SCRIPT_SCHEMA},
+                },
+                180,
+            )
+        except sp.SocialError as first_err:
+            err_l = str(first_err).lower()
+            if any(tok in err_l for tok in ("404", "not found", "không tồn tại", "400", "invalid", "unsupported")):
+                raw = self._generate_content_text(api_key, FALLBACK_TEXT_MODEL, prompt, 180)
+            else:
+                raise
         try:
             items = json.loads(raw)["scripts"]
             scripts = [
@@ -253,6 +306,51 @@ def _decode(data: str) -> bytes:
 
 
 # ---- Rendering ----
+
+
+def render_local_slideshow(
+    media_paths: list[str | Path],
+    output_path: str | Path,
+    *,
+    seconds_per_image: float = 3.0,
+) -> Path:
+    """Assemble local product images into a 9:16 vertical MP4 via FFmpeg without any paid AI API."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise sp.SocialError("Chưa cài ffmpeg trên máy để ghép video local.")
+    valid = [Path(p).resolve() for p in media_paths if Path(p).is_file() and Path(p).suffix.lower() in IMAGE_TYPES]
+    if not valid:
+        raise sp.SocialError("Cần ít nhất 1 file ảnh (.jpg/.png/.webp) để ghép video local.")
+    out = Path(output_path).resolve()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    dur = max(1.0, float(seconds_per_image))
+    cmd: list[str] = [ffmpeg, "-y"]
+    filters: list[str] = []
+    for idx, img in enumerate(valid):
+        cmd.extend(["-loop", "1", "-t", f"{dur:g}", "-i", str(img)])
+        filters.append(
+            f"[{idx}:v]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"
+            f"crop={WIDTH}:{HEIGHT},setsar=1,fps={FPS}[v{idx}]"
+        )
+    concat_inputs = "".join(f"[v{i}]" for i in range(len(valid)))
+    filters.append(f"{concat_inputs}concat=n={len(valid)}:v=1:a=0[vout]")
+    cmd.extend([
+        "-filter_complex",
+        ";".join(filters),
+        "-map",
+        "[vout]",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
+        str(out),
+    ])
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+    if proc.returncode != 0 or not out.is_file():
+        raise sp.SocialError(f"FFmpeg ghép video thất bại: {(proc.stderr or '')[-240:]}")
+    return out
 
 
 def find_ffmpeg() -> str:

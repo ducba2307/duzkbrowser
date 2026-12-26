@@ -74,6 +74,67 @@ _TEXT_SIGNALS: tuple[tuple[str, str, str], ...] = (
 )
 
 
+def audit_ip_isolation(
+    profiles: list[dict[str, Any]],
+    proxies: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Audit IP/proxy sharing risk across a batch of profiles before seeding or warmup."""
+    proxy_map = {str(p.get("id") or ""): p for p in (proxies or []) if isinstance(p, dict)}
+    buckets: dict[str, list[str]] = {}
+    direct_names: list[str] = []
+
+    for prof in profiles or []:
+        if not isinstance(prof, dict):
+            continue
+        pname = str(prof.get("name") or prof.get("id") or "Hồ sơ")
+        pid = str(prof.get("proxy_id") or "").strip()
+        pserver = str(prof.get("proxy_server") or "").strip()
+        if pid and pid in proxy_map:
+            px = proxy_map[pid]
+            ip = str((px.get("health") or {}).get("ip") or "").strip()
+            key = f"IP {ip}" if ip else f"Proxy {px.get('name') or pid}"
+            buckets.setdefault(key, []).append(pname)
+        elif pserver:
+            buckets.setdefault(f"Proxy {pserver}", []).append(pname)
+        else:
+            direct_names.append(pname)
+            buckets.setdefault("Direct IP (Không Proxy)", []).append(pname)
+
+    shared_groups = [
+        {"group": key, "count": len(names), "profiles": names}
+        for key, names in buckets.items()
+        if len(names) >= 2
+    ]
+    shared_groups.sort(key=lambda item: item["count"], reverse=True)
+
+    total = len([p for p in (profiles or []) if isinstance(p, dict)])
+    if len(direct_names) >= 2 or any(g["count"] >= 3 for g in shared_groups):
+        risk = "high"
+    elif shared_groups or (total >= 1 and len(direct_names) == total):
+        risk = "medium"
+    else:
+        risk = "ok"
+
+    if risk == "ok":
+        summary = f"An toàn IP: {total}/{total} hồ sơ dùng proxy tách biệt."
+    elif len(direct_names) >= 2:
+        summary = f"Rủi ro cao: {len(direct_names)}/{total} hồ sơ dùng chung IP trực tiếp (chưa gắn Proxy)."
+    elif shared_groups:
+        top = shared_groups[0]
+        summary = f"Cảnh báo trùng IP: {top['count']} hồ sơ dùng chung {top['group']}."
+    else:
+        summary = f"Lưu ý: {len(direct_names)} hồ sơ chưa có Proxy."
+
+    return {
+        "risk_level": risk,
+        "total": total,
+        "direct_count": len(direct_names),
+        "proxied_count": max(0, total - len(direct_names)),
+        "shared_groups": shared_groups,
+        "summary": summary,
+    }
+
+
 def detect_account_health_from_page(
     url: str,
     title: str = "",
@@ -396,33 +457,82 @@ class WarmupLogStore:
 PUBLISHER_DESTINATIONS: dict[str, dict[str, Any]] = {
     "Facebook": {
         "url": "https://www.facebook.com/",
+        "open_composer_selectors": [
+            'div[role="button"]:has-text("nghĩ gì")',
+            'div[role="button"]:has-text("on your mind")',
+            'span:has-text("Bạn đang nghĩ gì")',
+        ],
         "file_selector": 'input[type="file"]',
+        "title_selectors": [],
         "caption_selectors": [
             'div[role="textbox"][contenteditable="true"]',
             'div[aria-label*="nghĩ gì"]',
             'div[aria-label*="on your mind"]',
         ],
-        "notes": "Mở Facebook Home; nếu ô đăng bài chưa bung, bấm 'Bạn đang nghĩ gì?' rồi dán caption đã tự copy vào clipboard.",
+        "publish_button_selectors": [
+            'div[aria-label="Đăng"][role="button"]',
+            'div[aria-label="Post"][role="button"]',
+            'button:has-text("Đăng")',
+            'button:has-text("Post")',
+        ],
+        "notes": "Mở Facebook Home; tự bung ô đăng bài, nạp media và điền caption (khuyên đặt link Affiliate xuống Comment đầu).",
+    },
+    "Facebook Reels": {
+        "url": "https://www.facebook.com/reels/create",
+        "open_composer_selectors": [],
+        "file_selector": 'input[type="file"][accept*="video"], input[type="file"]',
+        "title_selectors": [],
+        "caption_selectors": [
+            'div[role="textbox"][contenteditable="true"]',
+            'div[aria-label*="mô tả" i][contenteditable="true"]',
+            'div[aria-label*="describe" i][contenteditable="true"]',
+        ],
+        "publish_button_selectors": [
+            'div[aria-label="Đăng"][role="button"]',
+            'div[aria-label="Publish"][role="button"]',
+            'div[aria-label="Share"][role="button"]',
+        ],
+        "notes": "Mở Facebook Reels Create; tự nạp video dọc 9:16 và điền caption/hashtag.",
     },
     "TikTok Studio": {
         "url": "https://www.tiktok.com/tiktokstudio/upload",
+        "open_composer_selectors": [],
         "file_selector": 'input[type="file"][accept*="video"], input[type="file"]',
+        "title_selectors": [],
         "caption_selectors": [
             'div[contenteditable="true"][role="textbox"]',
             'div.public-DraftEditor-content[contenteditable="true"]',
             'div[contenteditable="true"]',
         ],
+        "publish_button_selectors": [
+            'button[data-e2e="post_video_button"]',
+            'button:has-text("Post")',
+            'button:has-text("Đăng")',
+        ],
         "notes": "Mở TikTok Studio Upload, tự nạp file video và điền caption/hashtag + link Affiliate nếu có.",
     },
     "YouTube Studio": {
         "url": "https://studio.youtube.com/",
+        "open_composer_selectors": [
+            '#create-icon',
+            'ytcp-button#create-icon',
+        ],
         "file_selector": 'input[type="file"][name="Filedata"], input[type="file"]',
+        "title_selectors": [
+            '#title-textarea #textbox',
+            'div[aria-label*="Add a title" i]',
+            'div[aria-label*="tiêu đề" i]',
+        ],
         "caption_selectors": [
             '#description-textarea #textbox',
             'div[aria-label*="description" i]',
             'div[aria-label*="mô tả" i]',
         ],
-        "notes": "Mở YouTube Studio; bấm nút Tạo (Create) -> Tải video lên nếu form upload chưa tự mở.",
+        "publish_button_selectors": [
+            '#done-button',
+            'ytcp-button#done-button',
+        ],
+        "notes": "Mở YouTube Studio; tự nạp video Shorts/thường, điền Tiêu đề + Mô tả (nếu form upload chưa tự mở hãy bấm Tạo -> Tải video lên).",
     },
 }
 
@@ -439,17 +549,24 @@ def build_publish_package(
     hashtags: str = "",
     media_paths: list[str] | None = None,
     variables: dict[str, Any] | None = None,
+    affiliate_in_comment: bool = False,
+    comment_template: str = "",
     rng: random.Random | None = None,
 ) -> dict[str, Any]:
     """Render Spintax title/caption + per-profile tracked affiliate URL into a ready publish package."""
     plat_key = str(platform or "Facebook").strip()
     if plat_key not in PUBLISHER_DESTINATIONS:
         for k in PUBLISHER_DESTINATIONS:
-            if k.lower().startswith(plat_key.lower()):
+            if k.lower() == plat_key.lower():
                 plat_key = k
                 break
         else:
-            plat_key = "Facebook"
+            for k in PUBLISHER_DESTINATIONS:
+                if k.lower().startswith(plat_key.lower()):
+                    plat_key = k
+                    break
+            else:
+                plat_key = "Facebook"
 
     pname = str(profile.get("name") or "profile").strip()
     tracked_url = ""
@@ -464,13 +581,20 @@ def build_publish_package(
     merged_vars = {
         "profile_name": pname,
         "account_username": str(profile.get("account_username") or ""),
-        "affiliate_url": tracked_url,
+        "affiliate_url": "" if affiliate_in_comment else tracked_url,
         **(variables or {}),
     }
     rendered_title = content_affiliate.render_spintax(title_template, variables=merged_vars, rng=rng).strip()
     rendered_caption = content_affiliate.render_spintax(caption_template, variables=merged_vars, rng=rng).strip()
 
-    if tracked_url and tracked_url not in rendered_caption:
+    first_comment = ""
+    if affiliate_in_comment and tracked_url:
+        cmt_vars = {**merged_vars, "affiliate_url": tracked_url}
+        tpl = str(comment_template or "").strip() or "{Link sản phẩm chính hãng mình để ở đây nhé|Xem chi tiết & săn deal tại đây}: {{affiliate_url}}"
+        first_comment = content_affiliate.render_spintax(tpl, variables=cmt_vars, rng=rng).strip()
+        if tracked_url not in first_comment:
+            first_comment = f"{first_comment} {tracked_url}".strip()
+    elif tracked_url and tracked_url not in rendered_caption:
         rendered_caption = f"{rendered_caption}\n\n🔗 {tracked_url}".strip()
 
     clean_tags = str(hashtags or "").strip()
@@ -489,9 +613,49 @@ def build_publish_package(
         "title": rendered_title,
         "caption": rendered_caption,
         "tracked_url": tracked_url,
+        "affiliate_in_comment": bool(affiliate_in_comment),
+        "first_comment": first_comment,
         "media_paths": valid_media,
         "notes": dest["notes"],
     }
+
+
+def build_affiliate_campaign_batch(
+    link_record: dict[str, Any],
+    profiles: list[dict[str, Any]],
+    *,
+    platform: str = "Facebook",
+    caption_template: str = "",
+    hashtags: str = "#affiliate #review #dealhot",
+    media_paths: list[str] | None = None,
+    affiliate_in_comment: bool = True,
+    rng: random.Random | None = None,
+) -> list[dict[str, Any]]:
+    """Build per-profile publish packages (unique Spintax + UTM sub_id) from a clipped affiliate link."""
+    prod_name = str(link_record.get("name") or "Sản phẩm hot").strip()
+    base_url = str(link_record.get("base_url") or "").strip()
+    tpl = str(caption_template or "").strip() or (
+        f"{{Deal hời hôm nay|Gợi ý cực ngon|Review nhanh}} cho anh em đang tìm {prod_name}! "
+        + ("{Link mua mình để dưới bình luận nhé 👇|Xem link ưu đãi ở comment đầu 👇}" if affiliate_in_comment else "")
+    ).strip()
+    out: list[dict[str, Any]] = []
+    for prof in profiles or []:
+        if not isinstance(prof, dict):
+            continue
+        out.append(
+            build_publish_package(
+                prof,
+                platform=platform,
+                title_template=prod_name[:95],
+                caption_template=tpl,
+                affiliate_base_url=base_url,
+                hashtags=hashtags,
+                media_paths=media_paths,
+                affiliate_in_comment=affiliate_in_comment,
+                rng=rng,
+            )
+        )
+    return out
 
 
 def fill_rich_editor_playwright(page: Any, locator: Any, text: str) -> bool:
@@ -576,8 +740,10 @@ def prepare_publish_via_cdp(
     ws_endpoint: str | None = None,
     package: dict[str, Any],
     timeout_ms: int = 30000,
+    auto_publish: bool = False,
+    auto_comment_affiliate: bool = False,
 ) -> dict[str, Any]:
-    """Open target creator studio in running browser via CDP and pre-fill media/caption for review."""
+    """Open target creator studio in running browser via CDP, fill media/title/caption & optionally publish."""
     from playwright.sync_api import sync_playwright
 
     endpoint = ws_endpoint or (f"http://127.0.0.1:{int(debug_port)}" if debug_port else "")
@@ -588,10 +754,15 @@ def prepare_publish_via_cdp(
     dest = PUBLISHER_DESTINATIONS.get(plat, PUBLISHER_DESTINATIONS["Facebook"])
     target_url = str(package.get("target_url") or dest["url"])
     media_paths = list(package.get("media_paths") or [])
+    title_text = str(package.get("title") or "").strip()
     caption = str(package.get("caption") or "")
+    first_comment = str(package.get("first_comment") or "").strip()
 
     file_uploaded = False
+    title_filled = False
     caption_filled = False
+    published = False
+    comment_posted = False
     health: dict[str, Any] = {}
 
     with sync_playwright() as pw:
@@ -604,6 +775,16 @@ def prepare_publish_via_cdp(
 
         health = check_page_health_playwright(page, platform=plat)
         if health.get("status") == "Live":
+            for open_sel in dest.get("open_composer_selectors") or []:
+                try:
+                    btn = page.locator(open_sel).first
+                    if btn.count() > 0 and btn.is_visible():
+                        btn.click(timeout=2500)
+                        _time.sleep(1.0)
+                        break
+                except Exception:
+                    continue
+
             if media_paths:
                 with suppress(Exception):
                     f_input = page.locator(dest["file_selector"]).first
@@ -611,6 +792,20 @@ def prepare_publish_via_cdp(
                         f_input.set_input_files(media_paths if len(media_paths) > 1 else media_paths[0])
                         file_uploaded = True
                         _time.sleep(1.5)
+
+            if title_text:
+                for sel in dest.get("title_selectors") or []:
+                    try:
+                        loc = page.locator(sel).first
+                        if loc.count() > 0 and loc.is_visible():
+                            loc.click(timeout=3000)
+                            if not fill_rich_editor_playwright(page, loc, title_text):
+                                page.keyboard.insert_text(title_text)
+                            title_filled = True
+                            break
+                    except Exception:
+                        continue
+
             if caption:
                 for sel in dest["caption_selectors"]:
                     try:
@@ -623,14 +818,56 @@ def prepare_publish_via_cdp(
                             break
                     except Exception:
                         continue
+
+            if auto_publish and (caption_filled or file_uploaded):
+                for pub_sel in dest.get("publish_button_selectors") or []:
+                    try:
+                        btn = page.locator(pub_sel).first
+                        if btn.count() > 0 and btn.is_visible():
+                            btn.click(timeout=3000)
+                            _time.sleep(2.5)
+                            published = True
+                            break
+                    except Exception:
+                        continue
+
+            if auto_comment_affiliate and published and first_comment:
+                for cmt_sel in _resolve_comment_selectors(plat):
+                    try:
+                        loc = page.locator(cmt_sel).first
+                        if loc.count() > 0 and loc.is_visible():
+                            loc.click(timeout=3000)
+                            if not fill_rich_editor_playwright(page, loc, first_comment):
+                                page.keyboard.insert_text(first_comment)
+                            page.keyboard.press("Enter")
+                            _time.sleep(1.2)
+                            comment_posted = True
+                            break
+                    except Exception:
+                        continue
         final_url = page.url
+
+    with suppress(Exception):
+        import notifier
+
+        notifier.notify_event(
+            "publish",
+            f"Đăng bài {plat} — {package.get('profile_name') or ''}",
+            f"Trạng thái: {'Đã bấm Đăng' if published else 'Đã nạp sẵn chờ duyệt'} · File: {'OK' if file_uploaded else '—'} · Comment Aff: {'OK' if comment_posted else '—'}",
+            level="success" if health.get("status") == "Live" else "warning",
+            details={"platform": plat, "published": published, "comment_posted": comment_posted},
+        )
 
     return {
         "ok": True,
         "platform": plat,
         "url": final_url,
         "file_uploaded": file_uploaded,
+        "title_filled": title_filled,
         "caption_filled": caption_filled,
+        "published": published,
+        "comment_posted": comment_posted,
+        "first_comment": first_comment,
         "health": health,
         "caption": caption,
         "tracked_url": package.get("tracked_url", ""),
@@ -1516,6 +1753,17 @@ def _run_default_workflow_batch(
                 row_vars.update(variables_rows[idx % len(variables_rows)])
             row_vars.setdefault("profile_name", str(profile.get("name") or pid))
             row_vars.setdefault("account_username", str(profile.get("account_username") or ""))
+            # Inject decrypted 2FA secret / live OTP for fill_2fa & {{otp}} support
+            with suppress(Exception):
+                import account_vault
+
+                raw_sec = str(profile.get("account_2fa_secret") or "").strip()
+                if raw_sec and "account_2fa_secret" not in row_vars:
+                    sec = core.unprotect_secret(raw_sec)
+                    if sec:
+                        row_vars["account_2fa_secret"] = sec
+                        otp_val, _rem = account_vault.generate_totp(sec)
+                        row_vars.setdefault("otp", otp_val)
 
             wf_res = workflow_core.execute_playwright_workflow(
                 page,
@@ -1653,6 +1901,16 @@ def run_scheduled_target(
             )
 
         ok_flag, summary, norm_res = _summarize_batch_result(f"Workflow {wf_name}", raw_res)
+        with suppress(Exception):
+            import notifier
+
+            notifier.notify_event(
+                "schedule",
+                f"Lịch tự động · {schedule.get('name') or wf_name}",
+                summary,
+                level="success" if ok_flag else "warning",
+                details={"target_type": target_type, "ok": ok_flag},
+            )
         return {
             "ok": ok_flag,
             "target_type": target_type,
@@ -1710,6 +1968,16 @@ def run_scheduled_target(
         )
         cname = str(eff_campaign.get("name") or target_id or "Campaign")
         ok_flag, summary, norm_res = _summarize_batch_result(f"Campaign {cname}", raw_res)
+        with suppress(Exception):
+            import notifier
+
+            notifier.notify_event(
+                "campaign",
+                f"Chiến dịch · {cname}",
+                summary,
+                level="success" if ok_flag else "warning",
+                details={"target_type": target_type, "ok": ok_flag},
+            )
         return {
             "ok": ok_flag,
             "target_type": target_type,

@@ -27,8 +27,9 @@ import httpx
 # httpx logs full URLs at INFO level, and the OAuth endpoints take secrets as query params.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-FACEBOOK_API = "https://graph.facebook.com/v27.0"
-INSTAGRAM_API = "https://graph.instagram.com/v27.0"
+_META_GRAPH_VER = os.environ.get("DUZK_META_GRAPH_VERSION") or "v27.0"
+FACEBOOK_API = f"https://graph.facebook.com/{_META_GRAPH_VER}"
+INSTAGRAM_API = f"https://graph.instagram.com/{_META_GRAPH_VER}"
 THREADS_API = "https://graph.threads.com/v1.0"
 MUSE_API = "https://api.meta.ai/v1"
 

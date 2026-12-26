@@ -34,8 +34,44 @@ _FB_SLUG_URL_RE = re.compile(r"facebook\.com/(?!reel/|watch/|fxauth/|oidc/|login
 
 _GENERIC_FB_TITLES = {
     "facebook",
+    "meta",
     "log in to facebook",
+    "login with facebook",
+    "log in or sign up",
+    "facebook – log in or sign up",
+    "facebook - log in or sign up",
     "đăng nhập facebook",
+    "đăng nhập hoặc đăng ký",
+    "account settings",
+    "cài đặt tài khoản",
+    "accounts center",
+    "trung tâm tài khoản",
+    "settings",
+    "cài đặt",
+    "discover",
+    "khám phá",
+    "friends",
+    "bạn bè",
+    "lời mời kết bạn",
+    "friend requests",
+    "groups",
+    "nhóm",
+    "marketplace",
+    "home",
+    "trang chủ",
+    "saved",
+    "đã lưu",
+    "memories",
+    "kỷ niệm",
+    "events",
+    "sự kiện",
+    "gaming",
+    "video",
+    "videos",
+    "pages",
+    "trang",
+    "search",
+    "tìm kiếm",
     "watch",
     "reels",
     "facebook watch",
@@ -43,7 +79,48 @@ _GENERIC_FB_TITLES = {
     "notification",
     "notifications",
     "thông báo",
+    "bookmarks",
+    "feeds",
+    "bảng feed",
+    "meta business suite",
+    "business suite",
+    "ads manager",
+    "trình quản lý quảng cáo",
+    "help center",
+    "trung tâm trợ giúp",
+    "privacy center",
+    "trung tâm quyền riêng tư",
+    "meta ai",
+    "meta for developers",
+    "instagram",
+    "threads",
+    "whatsapp",
+    "checkpoint",
 }
+
+_FB_NOISE_SUBSTRINGS = (
+    "đăng nhập",
+    "đăng ký",
+    "log in",
+    "login with facebook",
+    "account settings",
+    "cài đặt tài khoản",
+    "accounts center",
+    "trung tâm tài khoản",
+    "meta business",
+    "meta for developers",
+    "meta ai",
+    "search results",
+    "kết quả tìm kiếm",
+    "ads manager",
+    "trình quản lý quảng cáo",
+    "help center",
+    "trung tâm trợ giúp",
+    "privacy",
+    "quyền riêng tư",
+    "checkpoint",
+    "recover",
+)
 
 _GENERIC_TIKTOK_TITLES = {
     "tiktok",
@@ -79,6 +156,8 @@ _GENERIC_SHOPEE_TITLES = {
     "shopee viet nam",
     "shopee affiliate",
     "shopee affiliate program",
+    "shopee affiliate program | shopee vietnam",
+    "shopee vietnam",
     "affiliate",
     "affiliate marketing",
     "kênh người bán",
@@ -361,10 +440,14 @@ def _extract_fb_title_name(title: str) -> str:
         return ""
     # Strip notification prefix like "(3) Name | Facebook" or "Name - Facebook"
     t = re.sub(r"^\(\d+\+?\)\s*", "", t)
-    for sep in (" | Facebook", " - Facebook"):
-        if t.endswith(sep):
+    for sep in (" | Facebook", " - Facebook", " | Meta", " - Meta", " · Facebook"):
+        if t.lower().endswith(sep.lower()):
             t = t[: -len(sep)].strip()
-    if not t or t.lower() in _GENERIC_FB_TITLES or "đăng nhập" in t.lower() or "log in" in t.lower():
+    t = t.strip(" |·-–—")
+    low = t.lower()
+    if not t or low in _GENERIC_FB_TITLES or any(sub in low for sub in _FB_NOISE_SUBSTRINGS):
+        return ""
+    if "facebook" in low and len(t) <= 14:
         return ""
     if len(t) > 48:
         return ""
@@ -571,7 +654,10 @@ def scan_profile_accounts(
                         if m_yt_ch and not yt_handles:
                             yt_handles[m_yt_ch.group(1)] += 1
 
-                    if "facebook.com" in u:
+                    if "facebook.com" in u and not any(
+                        seg in u.lower()
+                        for seg in ("/groups/", "/friends", "/search/", "/marketplace/", "/watch/", "/reel/", "/events/", "/gaming/", "/settings", "/help/", "/policies/", "/business/")
+                    ):
                         fb_name = _extract_fb_title_name(t)
                         if fb_name:
                             fb_names[fb_name] += weight

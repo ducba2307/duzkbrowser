@@ -43,6 +43,7 @@ SUPPORTED_ACTIONS = (
     "assert_health",
     "if_url_contains",
     "retry",
+    "fill_2fa",
 )
 
 _VAR_PATTERN = re.compile(r"\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}")
@@ -327,6 +328,18 @@ def validate_workflow_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]
                 "attempts": attempts_int,
                 "delay_sec": delay_s,
                 "steps": validate_workflow_steps(nested),
+            }
+        elif action == "fill_2fa":
+            selector = str(raw_step.get("selector") or "").strip() or (
+                'input[name="approvals_code"], input[autocomplete="one-time-code"], '
+                'input[name*="code" i], input[name*="otp" i], input[inputmode="numeric"]'
+            )
+            step_out = {
+                "action": "fill_2fa",
+                "selector": selector,
+                "secret": str(raw_step.get("secret") or "").strip(),
+                "press_enter": bool(raw_step.get("press_enter", False)),
+                "submit_selector": str(raw_step.get("submit_selector") or "").strip(),
             }
         else:  # pragma: no cover - guarded by SUPPORTED_ACTIONS check
             raise ValueError(f"Step {idx}: unsupported action {action!r}")
@@ -854,6 +867,31 @@ def execute_playwright_workflow(
                 status_val = str(health.get("status") or "Live")
                 if status_val in ("Checkpoint", "Die", "Chưa đăng nhập", "Bị hạn chế"):
                     raise RuntimeError(f"Account {status_val}: {health.get('reason') or ''}".strip())
+            elif action == "fill_2fa":
+                import account_vault
+
+                raw_sec = substitute_variables(str(step.get("secret") or ""), variables).strip()
+                if not raw_sec and isinstance(variables, dict):
+                    raw_sec = str(
+                        variables.get("account_2fa_secret")
+                        or variables.get("totp_secret")
+                        or ""
+                    ).strip()
+                if not raw_sec:
+                    raise ValueError("fill_2fa: hồ sơ chưa cấu hình 2FA secret.")
+                otp_code, _rem = account_vault.generate_totp(raw_sec)
+                sel = substitute_variables(step["selector"], variables)
+                _human_type(active_page, sel, otp_code, delay_ms=55)
+                submit_sel = substitute_variables(str(step.get("submit_selector") or ""), variables).strip()
+                if submit_sel:
+                    _human_click(active_page, submit_sel)
+                elif step.get("press_enter"):
+                    if hasattr(active_page, "keyboard") and hasattr(active_page.keyboard, "press"):
+                        active_page.keyboard.press("Enter")
+                    elif hasattr(active_page, "press"):
+                        active_page.press(sel, "Enter")
+                if on_log:
+                    on_log(f"[{idx}/{total}] fill_2fa -> đã điền mã OTP 6 số vào {sel}")
             elif action == "if_exists":
                 sel = substitute_variables(step["selector"], variables)
                 branch = step["steps"] if _selector_exists(active_page, sel) else step.get("else_steps", [])

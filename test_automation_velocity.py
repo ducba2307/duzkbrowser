@@ -30,7 +30,8 @@ import workflow_core
 
 class TestGuardrailInvariants(unittest.TestCase):
     def test_counts_and_campaign_rate_limits_preserved(self) -> None:
-        self.assertEqual(len(workflow_core.SUPPORTED_ACTIONS), 24)
+        self.assertEqual(len(workflow_core.SUPPORTED_ACTIONS), 25)
+        self.assertIn("fill_2fa", workflow_core.SUPPORTED_ACTIONS)
         self.assertEqual(len(workflow_core.builtin_presets()), 17)
         self.assertEqual(len(warmup_presets.social_warmup_presets()), 12)
 
