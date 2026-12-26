@@ -366,12 +366,13 @@ def join_segments(ffmpeg: str, segments: list[Path], output: Path) -> None:
     listing = output.parent / "segments.txt"
     listing.write_text("".join(f"file '{seg.name}'\n" for seg in segments), encoding="utf-8")
     partial = output.with_name("joining.mp4")
-    _run_ffmpeg(
-        ffmpeg,
-        ["-f", "concat", "-safe", "0", "-i", listing.name, "-c:v", "copy", "-af", "loudnorm=I=-16:TP=-1.5"]
-        + ["-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-movflags", "+faststart", partial.name],
-        output.parent,
-    )
+    base_cmd = ["-f", "concat", "-safe", "0", "-i", listing.name, "-c:v", "copy"]
+    tail_cmd = ["-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-movflags", "+faststart", partial.name]
+    try:
+        _run_ffmpeg(ffmpeg, [*base_cmd, "-af", "loudnorm=I=-16:TP=-1.5", *tail_cmd], output.parent)
+    except sp.SocialError:
+        # ffmpeg 8.x loudnorm can emit NaN on pure-silence audio (-inf LUFS); fall back to dynaudnorm.
+        _run_ffmpeg(ffmpeg, [*base_cmd, "-af", "dynaudnorm=f=150:g=15", *tail_cmd], output.parent)
     os.replace(partial, output)
 
 

@@ -234,6 +234,23 @@ class RenderTests(unittest.TestCase):
         self.assertEqual((streams["video"]["codec_name"], streams["audio"]["codec_name"]), ("h264", "aac"))
         self.assertAlmostEqual(float(probe["format"]["duration"]), 2.7, delta=0.25)
 
+    def test_join_segments_falls_back_when_loudnorm_fails(self) -> None:
+        seg1, seg2, out = self.folder / "s1.mp4", self.folder / "s2.mp4", self.folder / "out.mp4"
+        seen_cmds: list[list[str]] = []
+
+        def fake_run(_ffmpeg: str, args: list[str], cwd: Path) -> None:
+            seen_cmds.append(list(args))
+            if any("loudnorm=" in a for a in args):
+                raise sp.SocialError("Input contains (near) NaN/+-Inf")
+            (cwd / "joining.mp4").write_bytes(b"OK-MP4")
+
+        with mock.patch.object(vs, "_run_ffmpeg", side_effect=fake_run):
+            vs.join_segments("ffmpeg", [seg1, seg2], out)
+        self.assertTrue(out.is_file())
+        self.assertEqual(out.read_bytes(), b"OK-MP4")
+        self.assertEqual(len(seen_cmds), 2)
+        self.assertTrue(any("dynaudnorm=" in a for a in seen_cmds[1]))
+
 
 if __name__ == "__main__":
     unittest.main()
