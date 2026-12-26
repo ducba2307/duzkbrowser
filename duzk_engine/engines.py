@@ -8,6 +8,7 @@ import os
 import platform
 import re
 import shutil
+import sys
 import tempfile
 import uuid
 import zipfile
@@ -62,6 +63,7 @@ class EngineInstall:
     cache_dir: str
     label: str
     keyless: bool = True
+    core_version: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -126,8 +128,13 @@ def default_cache_roots(app_root: Path | None = None) -> list[Path]:
             Path("D:/VIBECODE/CloakBrowserData/cache"),
             Path("D:/DuzkBrowserData/cache"),
             Path("D:/CloakBrowserData/cache"),
+            base / "engine",
+            Path.home() / ".duzkbrowser" / "cache",
         ]
     )
+    local_app = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app:
+        candidates.append(Path(local_app) / "DuzkBrowser" / "cache")
 
     seen: set[str] = set()
     roots: list[Path] = []
@@ -152,8 +159,17 @@ def preferred_download_cache_root(app_root: Path | None = None) -> Path:
 
 def engine_config_path(data_root: Path | None = None) -> Path:
     """Location of persisted engine adapter preference."""
-    root = data_root or (APP_ROOT / "data")
-    return root / "engine-config.json"
+    if data_root is not None:
+        return Path(data_root) / "engine-config.json"
+    env_data = os.environ.get("DUZK_DATA_DIR", "").strip()
+    if env_data:
+        return Path(env_data) / "engine-config.json"
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        for cand in (exe_dir.parent.parent / "data", exe_dir.parent / "data", exe_dir / "data"):
+            if cand.exists():
+                return cand / "engine-config.json"
+    return (APP_ROOT / "data") / "engine-config.json"
 
 
 def load_engine_config(data_root: Path | None = None) -> dict[str, Any]:
@@ -252,6 +268,20 @@ def _find_exe_in_dir(entry: Path) -> Path | None:
     return None
 
 
+_MANIFEST_VER_RE = re.compile(r"^(\d+\.\d+\.\d+\.\d+)\.manifest$", re.IGNORECASE)
+
+
+def _detect_manifest_version(entry: Path) -> str:
+    """Return actual Chromium PE/manifest version inside *entry* (e.g. '150.0.7871.186'), or ''."""
+    with suppress(OSError):
+        for child in entry.iterdir():
+            if child.is_file():
+                m = _MANIFEST_VER_RE.match(child.name)
+                if m:
+                    return m.group(1)
+    return ""
+
+
 def _resolve_storage_quota(seed: int, profile: dict[str, Any] | None = None) -> int:
     """Resolve storage quota (MB), honoring valid explicit override before deterministic bucket."""
     if profile:
@@ -341,6 +371,7 @@ class CloakLegacy146Adapter:
                 seen_paths.add(norm)
                 ver = entry.name[len("chromium-"):]
                 ver_clean = ver[:-4] if ver.endswith("-pro") else ver
+                core_ver = _detect_manifest_version(entry) or ver_clean
                 found.append(
                     EngineInstall(
                         kind=self.kind,
@@ -349,6 +380,7 @@ class CloakLegacy146Adapter:
                         cache_dir=str(entry),
                         label=f"{self.label} ({ver_clean})",
                         keyless=True,
+                        core_version=core_ver,
                     )
                 )
         found.sort(key=lambda item: parse_version_tuple(item.version), reverse=True)
@@ -461,14 +493,17 @@ class FingerprintChromiumAdapter:
                     continue
                 seen_paths.add(norm)
                 ver = entry.name[len("fingerprint-chromium-"):]
+                core_ver = _detect_manifest_version(entry) or ver
+                core_note = f"{ver} · core {core_ver}" if core_ver != ver else ver
                 found.append(
                     EngineInstall(
                         kind=self.kind,
                         version=ver,
                         binary_path=str(exe),
                         cache_dir=str(entry),
-                        label=f"{self.label} ({ver})",
+                        label=f"{self.label} ({core_note})",
                         keyless=True,
+                        core_version=core_ver,
                     )
                 )
         found.sort(key=lambda item: parse_version_tuple(item.version), reverse=True)
@@ -497,11 +532,31 @@ class FingerprintChromiumAdapter:
 
         for key, flag in (
             ("fp_platform_version", "--fingerprint-platform-version"),
-            ("fp_hardware_concurrency", "--fingerprint-hardware-concurrency"),
+            ("fp_location", "--fingerprint-location"),
         ):
             val = str(profile.get(key) or "").strip()
             if val:
                 args.append(f"{flag}={val}")
+
+        for key, flag in (
+            ("fp_hardware_concurrency", "--fingerprint-hardware-concurrency"),
+            ("fp_device_memory", "--fingerprint-memory"),
+            ("fp_screen_width", "--fingerprint-screen-width"),
+            ("fp_screen_height", "--fingerprint-screen-height"),
+        ):
+            raw_val = profile.get(key)
+            if raw_val not in (None, "", 0, "0"):
+                with suppress(TypeError, ValueError):
+                    num = int(raw_val)
+                    if num > 0:
+                        args.append(f"{flag}={num}")
+
+        raw_dpr = profile.get("fp_dpr")
+        if raw_dpr not in (None, "", 0, "0", "0.0"):
+            with suppress(TypeError, ValueError):
+                dpr = float(raw_dpr)
+                if 0.5 <= dpr <= 4.0:
+                    args.append(f"--fingerprint-device-scale-factor={dpr:g}")
 
         fp_brand = str(profile.get("fp_brand") or "").strip()
         if fp_brand:
@@ -630,13 +685,16 @@ class FingerprintChromiumAdapter:
             exe = _find_exe_in_dir(target_dir)
             if exe is None:
                 raise RuntimeError(f"Không tìm thấy executable trong {target_dir}")
+            core_ver = _detect_manifest_version(target_dir) or release.version
+            core_note = f"{release.version} · core {core_ver}" if core_ver != release.version else release.version
             return EngineInstall(
                 kind=self.kind,
                 version=release.version,
                 binary_path=str(exe),
                 cache_dir=str(target_dir),
-                label=f"{self.label} ({release.version})",
+                label=f"{self.label} ({core_note})",
                 keyless=True,
+                core_version=core_ver,
             )
         finally:
             shutil.rmtree(partial_root, ignore_errors=True)
@@ -771,6 +829,7 @@ def resolve_browser_binary(
         "installed": True,
         "kind": chosen.kind,
         "version": chosen.version,
+        "core_version": chosen.core_version or chosen.version,
         "binary_path": chosen.binary_path,
         "cache_dir": chosen.cache_dir,
         "label": chosen.label,

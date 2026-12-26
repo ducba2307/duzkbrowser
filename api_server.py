@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import suppress
 import hmac
 import inspect
 import ipaddress
@@ -401,8 +402,13 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
         self._send_cors_headers(origin)
         self.send_header("Cache-Control", "no-store")
         if int(status_code) >= 400:
-            # The request body may be unread; reusing the connection would parse it
-            # as the next request.
+            # Drain small unread request bodies before closing so Windows Winsock doesn't reset the socket (WinError 10053).
+            if not getattr(self, "_body_consumed", False):
+                with suppress(Exception):
+                    rem = int((self.headers.get("Content-Length") or "0").strip() or "0")
+                    if 0 < rem <= 65_536:
+                        self.rfile.read(rem)
+                self._body_consumed = True
             self.send_header("Connection", "close")
             self.close_connection = True
         if extra_headers:
@@ -410,6 +416,8 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
                 self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
+        with suppress(OSError):
+            self.wfile.flush()
 
     def _read_raw_body(self) -> bytes:
         raw_length = (self.headers.get("Content-Length") or "0").strip() or "0"
@@ -419,6 +427,7 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
             raise APIError("Invalid Content-Length header", HTTPStatus.BAD_REQUEST) from exc
         if content_length > MAX_BODY_BYTES:
             raise APIError("Request body too large", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+        self._body_consumed = True
         return self.rfile.read(content_length) if content_length > 0 else b""
 
     def _read_json_body(self) -> dict[str, Any]:
@@ -469,6 +478,7 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
         return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
 
     def _dispatch(self, method: str) -> None:
+        self._body_consumed = False
         if not is_loopback_host_header(self.headers.get("Host")):
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Host not allowed"})
             return

@@ -24,7 +24,7 @@ class TestManagerCoreV2(unittest.TestCase):
                 "fp_noise": True,
             }
         )
-        args = core.secure_browser_args(12345, profile)
+        args = core.secure_browser_args(12345, profile, engine_kind="chromium_legacy", binary_version="146.0.7680.177.5")
         self.assertIn("--fingerprint=12345", args)
         self.assertIn("--fingerprint-gpu-vendor=Google Inc. (NVIDIA)", args)
         self.assertIn("--fingerprint-gpu-renderer=ANGLE (NVIDIA, RTX 3060)", args)
@@ -37,14 +37,18 @@ class TestManagerCoreV2(unittest.TestCase):
         self.assertIn("--fingerprint-noise", args)
 
         profile_off = dict(profile, fp_noise=False)
-        args_off = core.secure_browser_args(12345, profile_off)
+        args_off = core.secure_browser_args(12345, profile_off, engine_kind="chromium_legacy", binary_version="146.0.7680.177.5")
         self.assertIn("--fingerprint-noise=false", args_off)
         self.assertNotIn("--fingerprint-noise", args_off)
 
-        args_other = core.secure_browser_args(12346, profile)
+        args_other = core.secure_browser_args(12346, profile, engine_kind="chromium_legacy", binary_version="146.0.7680.177.5")
         q1 = next(a for a in args if a.startswith("--fingerprint-storage-quota="))
         q2 = next(a for a in args_other if a.startswith("--fingerprint-storage-quota="))
         self.assertNotEqual(q1, q2)
+
+        fpc_args = core.secure_browser_args(12345, profile, engine_kind="fingerprint_chromium", binary_version="150.0.7871.186")
+        self.assertIn("--fingerprint-memory=16", fpc_args)
+        self.assertIn("--fingerprint-location=10.76,106.66", fpc_args)
 
     def test_brand_spoofing_and_proxy_reputation_and_uniqueness_report(self) -> None:
         profile = core.default_profile()
@@ -55,10 +59,13 @@ class TestManagerCoreV2(unittest.TestCase):
                 "fp_platform_version": "15.0.0",
             }
         )
-        args = core.secure_browser_args(54321, profile)
+        args = core.secure_browser_args(54321, profile, engine_kind="chromium_legacy", binary_version="146.0.7680.177.5")
         self.assertIn("--fingerprint-brand=Edge", args)
         self.assertIn("--fingerprint-brand-version=146.0.3856.62", args)
         self.assertIn("--fingerprint-platform-version=15.0.0", args)
+
+        fpc_brand_args = core.secure_browser_args(54321, profile, engine_kind="fingerprint_chromium", binary_version="150.0.7871.186")
+        self.assertIn("--fingerprint-brand-version=150.0.3856.62", fpc_brand_args)
 
         warns = core.geo_warnings(profile, {"ok": True, "reputation": "datacenter"})
         self.assertTrue(any("Datacenter" in w for w in warns))

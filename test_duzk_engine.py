@@ -79,14 +79,16 @@ class TestDuzkEngineAdapters(unittest.TestCase):
             legacy_dir.mkdir(parents=True)
             (legacy_dir / "chrome.exe").write_bytes(b"MZ")
 
-            fp_dir = root / "fingerprint-chromium-150.0.7871.186"
+            fp_dir = root / "fingerprint-chromium-158.0.8127.107"
             fp_dir.mkdir(parents=True)
             (fp_dir / "chrome.exe").write_bytes(b"MZ")
+            (fp_dir / "150.0.7871.186.manifest").write_text("<assembly/>", encoding="utf-8")
 
             installs = engines.list_installed_engines([root])
             kinds = {item.kind: item for item in installs}
             self.assertIn("chromium_legacy", kinds)
             self.assertIn("fingerprint_chromium", kinds)
+            self.assertEqual(kinds["fingerprint_chromium"].core_version, "150.0.7871.186")
 
             legacy_args = engines.get_adapter("chromium_legacy").build_fingerprint_args(
                 12345,
@@ -99,11 +101,26 @@ class TestDuzkEngineAdapters(unittest.TestCase):
 
             fp_args = engines.get_adapter("fingerprint_chromium").build_fingerprint_args(
                 12345,
-                {"persona": "windows", "fp_noise": False, "fp_brand": "Chrome", "fp_brand_version": "146.0.7680.177"},
-                binary_version="150.0.7871.186",
+                {
+                    "persona": "windows",
+                    "fp_noise": False,
+                    "fp_brand": "Chrome",
+                    "fp_brand_version": "146.0.7680.177",
+                    "fp_device_memory": "16",
+                    "fp_screen_width": "2560",
+                    "fp_screen_height": "1440",
+                    "fp_dpr": "1.25",
+                    "fp_location": "10.77,106.70",
+                },
+                binary_version=kinds["fingerprint_chromium"].core_version,
             )
             self.assertIn("--disable-spoofing=canvas,audio,clientrects,gpu", fp_args)
             self.assertIn("--fingerprint-brand-version=150.0.7871.186", fp_args)
+            self.assertIn("--fingerprint-memory=16", fp_args)
+            self.assertIn("--fingerprint-screen-width=2560", fp_args)
+            self.assertIn("--fingerprint-screen-height=1440", fp_args)
+            self.assertIn("--fingerprint-device-scale-factor=1.25", fp_args)
+            self.assertIn("--fingerprint-location=10.77,106.70", fp_args)
             self.assertEqual(
                 engines.get_adapter("fingerprint_chromium").build_locale_timezone_args("vi-VN", "Asia/Ho_Chi_Minh"),
                 ["--timezone=Asia/Ho_Chi_Minh", "--lang=vi-VN", "--accept-lang=vi-VN"],

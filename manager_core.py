@@ -90,6 +90,7 @@ COOKIES_EXTENSION_DIR = EXTENSIONS_ROOT / "cookies-manager"
 # It reads all pages and was publicly reported for harvesting AI chats: never load it.
 BLOCKED_EXTENSION_IDS = frozenset({"almalgbpmcfpdaopimbdchdliminoign"})
 DATA_ROOT = APP_ROOT / "data"
+os.environ.setdefault("DUZK_DATA_DIR", str(DATA_ROOT))
 PROFILE_ROOT = DATA_ROOT / "profiles"
 TRASH_ROOT = DATA_ROOT / "trash"
 BACKUP_ROOT = DATA_ROOT / "backups"
@@ -564,7 +565,9 @@ def secure_browser_args(
     if engine_kind is None or binary_version is None:
         info = resolve_browser_binary()
         engine_kind = engine_kind or str(info.get("kind") or duzk_engine.DEFAULT_ENGINE_KIND)
-        binary_version = binary_version if binary_version is not None else str(info.get("version") or "")
+        binary_version = binary_version if binary_version is not None else str(
+            info.get("core_version") or info.get("version") or ""
+        )
     adapter = duzk_engine.get_adapter(engine_kind)
     fonts_dir = DATA_ROOT / "fonts"
     return adapter.build_fingerprint_args(
@@ -2085,9 +2088,10 @@ def preflight_profile(
         binary = system_info.get("binary", {})
         if not binary.get("installed"):
             add("critical", "chromium_missing", "Chromium chưa sẵn sàng.")
-        bin_ver = str(binary.get("version") or "").strip()
+        bin_ver = str(binary.get("core_version") or binary.get("version") or "").strip()
+        prof_brand = str(profile.get("fp_brand") or "").strip().lower()
         prof_brand_ver = str(profile.get("fp_brand_version") or "").strip()
-        if bin_ver and prof_brand_ver and prof_brand_ver.lower() != "auto":
+        if bin_ver and prof_brand_ver and prof_brand_ver.lower() != "auto" and prof_brand not in ("chrome", "edge"):
             bin_head = bin_ver.split(".", 1)[0]
             prof_head = prof_brand_ver.split(".", 1)[0]
             if bin_head.isdigit() and prof_head.isdigit() and abs(int(bin_head) - int(prof_head)) >= 4:
@@ -2653,6 +2657,11 @@ def binary_capabilities(diagnostics: dict | None = None) -> dict:
             "--fingerprint-brand",
             "--fingerprint-brand-version",
             "--fingerprint-hardware-concurrency",
+            "--fingerprint-memory",
+            "--fingerprint-screen-width",
+            "--fingerprint-screen-height",
+            "--fingerprint-device-scale-factor",
+            "--fingerprint-location",
             "--disable-spoofing",
             "--timezone",
             "--lang",
