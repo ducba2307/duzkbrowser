@@ -7,6 +7,7 @@ import ctypes
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -66,6 +67,29 @@ def _safe_unprotect_secret(value: str) -> str:
         return core.unprotect_secret(value)
     except Exception:
         return value
+
+
+_PROFILE_NUM_RE = re.compile(r"^\s*profile\s+(\d+)\b", re.IGNORECASE)
+
+
+def _natural_sort_key(text: str) -> tuple:
+    parts: list[tuple[int, int | str]] = []
+    for chunk in re.split(r"(\d+)", (text or "").strip()):
+        if not chunk:
+            continue
+        if chunk.isdigit():
+            parts.append((0, int(chunk)))
+        else:
+            parts.append((1, chunk.casefold()))
+    return tuple(parts)
+
+
+def _default_profile_sort_key(profile: dict) -> tuple:
+    name = str(profile.get("name") or "")
+    m = _PROFILE_NUM_RE.match(name)
+    if m:
+        return (not bool(profile.get("pinned", False)), 0, int(m.group(1)), name.casefold())
+    return (not bool(profile.get("pinned", False)), 1, _natural_sort_key(name))
 
 
 APP_NAME = "DuzkBrowser Manager"
@@ -5632,25 +5656,25 @@ class CloakManager(tk.Tk):
                 self.tree.heading(col, text=base_label)
         self._refresh()
 
-    def _sort_key_for_profile(self, profile: dict, column: str) -> str:
+    def _sort_key_for_profile(self, profile: dict, column: str) -> tuple:
         if column == "name":
-            return profile.get("name", "").lower()
+            return _natural_sort_key(profile.get("name", ""))
         if column == "accounts":
-            return (profile.get("detected_summary") or "").lower()
+            return ((profile.get("detected_summary") or "").lower(), _natural_sort_key(profile.get("name", "")))
         if column == "group":
-            return profile.get("group", "").lower()
+            return (profile.get("group", "").lower(), _natural_sort_key(profile.get("name", "")))
         if column == "platform":
-            return profile.get("platform", "").lower()
+            return (profile.get("platform", "").lower(), _natural_sort_key(profile.get("name", "")))
         if column == "proxy":
-            return core.mask_proxy(self._profile_proxy(profile).get("proxy_server", "")).lower()
+            return (core.mask_proxy(self._profile_proxy(profile).get("proxy_server", "")).lower(), _natural_sort_key(profile.get("name", "")))
         if column == "geo":
             health = self._profile_proxy(profile).get("health", {})
-            return f"{health.get('country_code', '')} {health.get('ip', '')}".strip().lower()
+            return (f"{health.get('country_code', '')} {health.get('ip', '')}".strip().lower(), _natural_sort_key(profile.get("name", "")))
         if column == "last":
-            return profile.get("last_opened_at", "")
+            return (profile.get("last_opened_at", ""), _natural_sort_key(profile.get("name", "")))
         if column == "status":
-            return self._profile_status(profile).lower()
-        return profile.get("name", "").lower()
+            return (self._profile_status(profile).lower(), _natural_sort_key(profile.get("name", "")))
+        return _natural_sort_key(profile.get("name", ""))
 
     def _set_inspector_visible(self, visible: bool) -> None:
         self._inspector_visible = bool(visible)
@@ -5827,14 +5851,7 @@ class CloakManager(tk.Tk):
                 key=lambda item: self._sort_key_for_profile(item, self._sort_column or "name"),
                 reverse=self._sort_reverse,
             )
-        return sorted(
-            result,
-            key=lambda item: (
-                not item.get("pinned", False),
-                item.get("group", "").lower(),
-                item.get("name", "").lower(),
-            ),
-        )
+        return sorted(result, key=_default_profile_sort_key)
 
     def _refresh(self, keep: str | None = None) -> None:
         selected = keep or self._selected_id()

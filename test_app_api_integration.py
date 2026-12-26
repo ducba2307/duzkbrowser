@@ -822,6 +822,28 @@ class TestCloakManagerDestroyTeardown(unittest.TestCase):
         except tk.TclError as exc:
             self.skipTest(f"Tk display unavailable: {exc}")
 
+    def test_profile_natural_and_default_ordering(self) -> None:
+        raw = [
+            {"name": "C1", "group": "Cá nhân", "pinned": False},
+            {"name": "Profile 23", "group": "Cá nhân", "pinned": False},
+            {"name": "Profile 10", "group": "10 Profile cá nhân", "pinned": False},
+            {"name": "Alpha", "group": "G1", "pinned": False},
+            {"name": "Profile 2", "group": "Cá nhân", "pinned": False},
+            {"name": "Profile 0", "group": "Cá nhân", "pinned": False},
+            {"name": "Profile 01", "group": "10 Profile cá nhân", "pinned": False},
+            {"name": "Beta", "group": "G2", "pinned": True},
+        ]
+        ordered = [p["name"] for p in sorted(raw, key=app._default_profile_sort_key)]
+        self.assertEqual(
+            ordered,
+            ["Beta", "Profile 0", "Profile 01", "Profile 2", "Profile 10", "Profile 23", "Alpha", "C1"],
+        )
+        by_name = [p["name"] for p in sorted(raw, key=lambda p: app._natural_sort_key(p["name"]))]
+        self.assertEqual(
+            by_name,
+            ["Alpha", "Beta", "C1", "Profile 0", "Profile 01", "Profile 2", "Profile 10", "Profile 23"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
