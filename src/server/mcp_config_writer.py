@@ -83,7 +83,11 @@ def resolve_client_config_path(
     home = Path(home_dir).expanduser() if home_dir is not None else Path.home()
 
     if client_key == "antigravity":
-        return home / ".gemini" / "antigravity" / "mcp_config.json"
+        modern = home / ".gemini" / "config" / "mcp_config.json"
+        legacy = home / ".gemini" / "antigravity" / "mcp_config.json"
+        if modern.exists() or (modern.parent.is_dir() and not legacy.exists()):
+            return modern
+        return legacy
 
     if client_key == "cursor":
         if workspace_dir is not None and str(workspace_dir).strip():
@@ -255,6 +259,13 @@ def write_mcp_client_config(
         token=token,
         api_config_loader=api_config_loader,
     )
+    # Clean up stale legacy 'cloakbrowser' entry if it pointed to the old CloakBrowserApp path
+    if srv_name == "duzkbrowser" and "cloakbrowser" in servers_map:
+        old_entry = servers_map.get("cloakbrowser")
+        if isinstance(old_entry, dict):
+            old_blob = json.dumps(old_entry, ensure_ascii=False)
+            if "CloakBrowserApp" in old_blob or "cloak_mcp_server.py" in old_blob:
+                servers_map.pop("cloakbrowser", None)
     servers_map[srv_name] = entry
     merged["mcpServers"] = servers_map
 

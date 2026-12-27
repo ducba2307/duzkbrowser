@@ -206,6 +206,12 @@ class TestMcpConfigWriter(unittest.TestCase):
                 mcp_config_writer.resolve_client_config_path("antigravity", home_dir=home),
                 home / ".gemini" / "antigravity" / "mcp_config.json",
             )
+            # When ~/.gemini/config exists (modern Antigravity), prefer ~/.gemini/config/mcp_config.json
+            (home / ".gemini" / "config").mkdir(parents=True, exist_ok=True)
+            self.assertEqual(
+                mcp_config_writer.resolve_client_config_path("antigravity", home_dir=home),
+                home / ".gemini" / "config" / "mcp_config.json",
+            )
             self.assertEqual(
                 mcp_config_writer.resolve_client_config_path("cursor", home_dir=home),
                 home / ".cursor" / "mcp.json",
