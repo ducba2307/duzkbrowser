@@ -2214,31 +2214,25 @@ def preflight_profile(
                     f"fp_brand_version ({prof_brand_ver}) lệch so với lõi Chromium ({bin_ver}).",
                 )
         if bin_kind == "fingerprint_chromium":
-            caps = duzk_engine.engine_capabilities(bin_kind)
+            caps = duzk_engine.engine_capabilities(bin_kind, with_runtime_bridge=True)
             ignored_parts: list[str] = []
-            if not caps.get("gpu_spoof") and (
-                str(profile.get("fp_gpu_vendor") or "").strip()
-                or str(profile.get("fp_gpu_renderer") or "").strip()
-            ):
-                ignored_parts.append("GPU")
-            if not caps.get("storage_quota") and str(profile.get("fp_storage_quota") or "").strip():
-                ignored_parts.append("Storage Quota")
-            if not caps.get("taskbar_height") and str(profile.get("fp_taskbar_height") or "").strip():
-                ignored_parts.append("Taskbar Height")
             if not caps.get("webrtc_ip") and str(profile.get("fp_webrtc_ip") or "").strip():
                 ignored_parts.append("WebRTC IP")
-            if not caps.get("screen_override") and (
-                str(profile.get("fp_screen_width") or "").strip()
-                or str(profile.get("fp_screen_height") or "").strip()
-            ):
-                ignored_parts.append("Screen Size")
+            if not caps.get("fonts_dir") and str(profile.get("fp_fonts_dir") or "").strip():
+                ignored_parts.append("Custom Fonts Dir")
             if ignored_parts:
                 add(
                     "warning",
                     "engine_capability_gap",
-                    "Engine Fingerprint-Chromium hiện tại bỏ qua spoof "
+                    "Engine Fingerprint-Chromium không hỗ trợ C++ flag cho "
                     + ", ".join(ignored_parts)
-                    + " (khuyên chuyển về Chromium 146 Offline trong Cập nhật lõi).",
+                    + " (GPU/Screen/Taskbar/Quota/Canvas đã được DuzkEngine v2 Runtime Bridge tự bù).",
+                )
+            else:
+                add(
+                    "info",
+                    "engine_runtime_bridge_active",
+                    "Đang chạy DuzkEngine v2 Hybrid (Fingerprint-Chromium + Runtime Bridge GPU/Screen/Quota/Canvas).",
                 )
         if prof_brand in ("opera", "brave"):
             add(

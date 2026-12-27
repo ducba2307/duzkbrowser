@@ -145,21 +145,27 @@ class TestFingerprintDiversification(unittest.TestCase):
             self.assertIn("--fingerprint-platform=linux", args)
             self.assertIn("--fingerprint-storage-quota=131072", args)
             self.assertIn("--force-dark-mode", args)
-            self.assertIn("--force-device-scale-factor=1.5", args)
+            # Desktop profiles must NOT emit --force-device-scale-factor (prevents giant 150-200% zoom)
+            self.assertNotIn("--force-device-scale-factor=1.5", args)
             self.assertIn("--force-webrtc-ip-handling-policy=disable_non_proxied_udp", args)
             self.assertIn("--accept-lang=en-US,en;q=0.9", args)
             self.assertIn(f"--fingerprint-fonts-dir={fonts_dir}", args)
+
+            # Mobile or explicit opt-in fp_force_scale_factor emits --force-device-scale-factor
+            mob_args = legacy.build_fingerprint_args(54321, {**prof, "device_mode": "mobile_android", "fp_dpr": "2.5"}, binary_version="146.0.7680.177.5")
+            self.assertIn("--force-device-scale-factor=2.5", mob_args)
 
             # Windows taskbar override
             win_prof = {**prof, "persona": "windows", "fp_taskbar_height": "52"}
             win_args = legacy.build_fingerprint_args(54321, win_prof, binary_version="146.0.7680.177.5")
             self.assertIn("--fingerprint-taskbar-height=52", win_args)
 
-            # FingerprintChromiumAdapter shares runtime env flags and preserves explicit --accept-lang
+            # FingerprintChromiumAdapter disables crashing C++ canvas patch and preserves --accept-lang
             fpc = FingerprintChromiumAdapter()
-            fpc_args = fpc.build_fingerprint_args(54321, prof, binary_version="146.0.0.0")
+            fpc_args = fpc.build_fingerprint_args(54321, prof, binary_version="150.0.7871.186")
             self.assertIn("--force-dark-mode", fpc_args)
-            self.assertIn("--force-device-scale-factor=1.5", fpc_args)
+            self.assertNotIn("--force-device-scale-factor=1.5", fpc_args)
+            self.assertIn("--disable-spoofing=canvas", fpc_args)
             built = duzk_engine.build_args(
                 False,
                 fpc_args,
@@ -169,6 +175,8 @@ class TestFingerprintDiversification(unittest.TestCase):
                 headless=False,
             )
             self.assertIn("--accept-lang=en-US,en;q=0.9", built)
+            if os.name == "nt":
+                self.assertTrue(any("AutoDeElevate" in a for a in built))
 
             # Runtime context kwargs normalize 'auto' color_scheme and prevent no_viewport + device_scale_factor crash
             auto_ctx = _resolve_context_kwargs(None, None, "auto", {"device_scale_factor": 1.5, "no_viewport": True})
@@ -255,7 +263,7 @@ class TestFingerprintDiversification(unittest.TestCase):
             )
             self.assertEqual(picked["kind"], "chromium_legacy")
 
-        # Preflight emits engine_capability_gap warning on fingerprint_chromium when GPU/quota configured
+        # Preflight reports runtime bridge active on fingerprint_chromium, and warns on unbridged webrtc_ip
         prof = {
             **core.default_profile(),
             "id": "p-gap",
@@ -263,13 +271,32 @@ class TestFingerprintDiversification(unittest.TestCase):
             "fp_gpu_renderer": "ANGLE (NVIDIA, RTX 4060)",
             "fp_storage_quota": "131072",
         }
-        pre = core.preflight_profile(
-            prof,
-            [],
-            [prof],
-            system_info={"binary": {"installed": True, "kind": "fingerprint_chromium", "version": "158.0.8127.107", "core_version": "150.0.7871.186"}, "disk_free_gb": 50},
-        )
-        self.assertIn("engine_capability_gap", {i["code"] for i in pre["issues"]})
+        sys_fpc = {"binary": {"installed": True, "kind": "fingerprint_chromium", "version": "158.0.8127.107", "core_version": "150.0.7871.186"}, "disk_free_gb": 50}
+        pre_bridged = core.preflight_profile(prof, [], [prof], system_info=sys_fpc)
+        self.assertIn("engine_runtime_bridge_active", {i["code"] for i in pre_bridged["issues"]})
+        self.assertTrue(engines.engine_capabilities("fingerprint_chromium", with_runtime_bridge=True)["gpu_spoof"])
+
+        prof_webrtc = {**prof, "fp_webrtc_ip": "1.2.3.4"}
+        pre_gap = core.preflight_profile(prof_webrtc, [], [prof_webrtc], system_info=sys_fpc)
+        self.assertIn("engine_capability_gap", {i["code"] for i in pre_gap["issues"]})
+
+        # DuzkEngine v2 runtime bridge creates zero-permission MV3 extension for FP158 & cleans up for Legacy 146
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "prof1"
+            pdir.mkdir()
+            bdir = duzk_engine.ensure_runtime_bridge_extension(pdir, 22334, prof, engine_kind="fingerprint_chromium")
+            self.assertIsNotNone(bdir)
+            assert bdir is not None
+            manifest = json.loads((bdir / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["permissions"], [])
+            self.assertEqual(manifest["content_scripts"][0]["world"], "MAIN")
+            js_code = (bdir / "bridge.js").read_text(encoding="utf-8")
+            self.assertIn("RTX 4060", js_code)
+            self.assertIn("137438953472", js_code)  # 131072 MB in bytes
+
+            none_dir = duzk_engine.ensure_runtime_bridge_extension(pdir, 22334, prof, engine_kind="chromium_legacy")
+            self.assertIsNone(none_dir)
+            self.assertFalse(bdir.exists())
 
         # Uniqueness coherence guards for inverted orientation and Windows taskbar on macOS
         bad_mac = {

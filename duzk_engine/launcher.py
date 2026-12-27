@@ -284,6 +284,18 @@ def build_args(
     if not headless or platform.system() == "Windows":
         seen["--ignore-gpu-blocklist"] = "--ignore-gpu-blocklist"
 
+    if platform.system() == "Windows":
+        # Prevent Chromium 150+ AutoDeElevate from spawning a detached child and exiting parent 0.
+        existing_df = seen.get("--disable-features", "")
+        if existing_df:
+            feats = [f.strip() for f in existing_df.split("=", 1)[-1].split(",") if f.strip()]
+            if "AutoDeElevate" not in feats:
+                feats.append("AutoDeElevate")
+            seen["--disable-features"] = f"--disable-features={','.join(feats)}"
+        else:
+            seen["--disable-features"] = "--disable-features=AutoDeElevate"
+        seen.setdefault("--edge-skip-compat-layer-relaunch", "--edge-skip-compat-layer-relaunch")
+
     if extra_args:
         for arg in extra_args:
             key = arg.split("=", 1)[0]
@@ -450,19 +462,28 @@ def launch_persistent_context(
     extension_paths: list[str] | None = None,
     browser_version: str | None = None,
     engine_kind: str | None = None,
+    profile: dict[str, Any] | None = None,
     **kwargs: Any,
 ) -> Any:
     """Launch persistent Chromium context cleanly without any third-party SDK or key."""
     from playwright.sync_api import sync_playwright
+    from .stealth_runtime import build_stealth_init_script, needs_runtime_bridge
 
     if "timezone_id" in kwargs:
         timezone = kwargs.pop("timezone_id") if timezone is None else timezone
         kwargs.pop("timezone_id", None)
 
+    resolved_info = resolve_browser_binary(
+        preferred_kind=engine_kind,
+        preferred_version=browser_version,
+    )
+    active_kind = str(resolved_info.get("kind") or CloakLegacy146Adapter.kind)
+
+    seed_args = persistent_seed_args(user_data_dir, stealth_args, args)
     opts = build_launch_options(
         headless=headless,
         proxy=proxy,
-        args=persistent_seed_args(user_data_dir, stealth_args, args),
+        args=seed_args,
         stealth_args=stealth_args,
         timezone=timezone,
         locale=locale,
@@ -481,6 +502,17 @@ def launch_persistent_context(
             user_data_dir=os.fspath(user_data_dir),
             **opts,
         )
+        if needs_runtime_bridge(active_kind):
+            seed_val = 42424
+            if isinstance(profile, dict) and isinstance(profile.get("fingerprint_seed"), int):
+                seed_val = int(profile["fingerprint_seed"])
+            else:
+                raw_seed = _get_flag_value(seed_args, "--fingerprint")
+                if raw_seed and raw_seed.isdigit():
+                    seed_val = int(raw_seed)
+            init_script = build_stealth_init_script(seed_val, profile, engine_kind=active_kind)
+            if init_script and hasattr(context, "add_init_script"):
+                context.add_init_script(init_script)
     except Exception:
         with suppress(Exception):
             pw.stop()

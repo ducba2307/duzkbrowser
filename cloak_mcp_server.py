@@ -277,6 +277,7 @@ class StandaloneBrowserManager:
                         human_preset=h_mode if use_humanize else "default",
                         extension_paths=extension_paths or None,
                         args=extra_args,
+                        profile=profile,
                         **runtime_kwargs,
                     )
                     state["ws"] = self._normalize_ws(self._probe_ws_endpoint(port, timeout=15.0), port)
@@ -348,7 +349,8 @@ class StandaloneBrowserManager:
                 if exit_ip and not any(a.startswith("--fingerprint-webrtc-ip") for a in extra_args):
                     extra_args.append(f"--fingerprint-webrtc-ip={exit_ip}")
 
-            adapter = duzk_engine.get_adapter(str(info.get("kind") or duzk_engine.DEFAULT_ENGINE_KIND))
+            active_kind = str(info.get("kind") or duzk_engine.DEFAULT_ENGINE_KIND)
+            adapter = duzk_engine.get_adapter(active_kind)
             command = [
                 str(binary),
                 f"--user-data-dir={folder}",
@@ -365,8 +367,20 @@ class StandaloneBrowserManager:
             if headless:
                 command.append("--headless=new")
             if os.name == "nt":
-                command.append("--ignore-gpu-blocklist")
+                command.extend([
+                    "--ignore-gpu-blocklist",
+                    "--disable-features=AutoDeElevate",
+                    "--edge-skip-compat-layer-relaunch",
+                ])
 
+            bridge_dir = duzk_engine.ensure_runtime_bridge_extension(
+                folder,
+                int(profile["fingerprint_seed"]),
+                profile,
+                engine_kind=active_kind,
+            )
+            if bridge_dir is not None and not headless:
+                extension_paths = [str(bridge_dir), *extension_paths]
             if extension_paths:
                 joined = ",".join(extension_paths)
                 command.extend([f"--disable-extensions-except={joined}", f"--load-extension={joined}"])

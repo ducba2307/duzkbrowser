@@ -1542,9 +1542,9 @@ class BrowserUpdateDialog(tk.Toplevel):
         ).pack(anchor="w")
         eng_kind = str(info.get("kind") or "")
         cap_note = (
-            "Đầy đủ 19 cờ Anti-Detect (GPU/Quota/Taskbar/Fonts/WebRTC/Canvas)"
+            "Đầy đủ 19 cờ C++ Anti-Detect (GPU/Quota/Taskbar/Fonts/WebRTC/Canvas)"
             if eng_kind == "chromium_legacy"
-            else "Thiếu spoof GPU/Quota/Taskbar/Fonts trên Fingerprint-Chromium (khuyên dùng Chromium 146 Offline)"
+            else "DuzkEngine v2 Hybrid: C++ Audio/Rects/Brand/Cores/TZ + Runtime Bridge (GPU/Screen/Taskbar/Quota/Canvas không crash)"
         )
         ttk.Label(
             current,
@@ -5232,7 +5232,8 @@ class BrowserWorker(threading.Thread):
         urls = core.safe_launch_urls(
             [self.profile.get("home_url"), *(self.profile.get("start_pages") or [])]
         )
-        adapter = duzk_engine.get_adapter(str(info.get("kind") or duzk_engine.DEFAULT_ENGINE_KIND))
+        active_kind = str(info.get("kind") or duzk_engine.DEFAULT_ENGINE_KIND)
+        adapter = duzk_engine.get_adapter(active_kind)
         command = [
             str(binary),
             f"--user-data-dir={folder}",
@@ -5243,13 +5244,25 @@ class BrowserWorker(threading.Thread):
             *adapter.build_locale_timezone_args(locale, timezone),
         ]
         if os.name == "nt":
-            command.append("--ignore-gpu-blocklist")
+            command.extend([
+                "--ignore-gpu-blocklist",
+                "--disable-features=AutoDeElevate",
+                "--edge-skip-compat-layer-relaunch",
+            ])
         if self.debug_port:
             command.extend([
                 f"--remote-debugging-port={self.debug_port}",
                 "--remote-debugging-address=127.0.0.1",
             ])
         extension_paths = core.launch_extension_paths(self.profile)
+        bridge_dir = duzk_engine.ensure_runtime_bridge_extension(
+            folder,
+            int(self.profile["fingerprint_seed"]),
+            self.profile,
+            engine_kind=active_kind,
+        )
+        if bridge_dir is not None:
+            extension_paths = [str(bridge_dir), *extension_paths]
         if extension_paths:
             joined = ",".join(extension_paths)
             command.extend([f"--disable-extensions-except={joined}", f"--load-extension={joined}"])
@@ -5441,6 +5454,7 @@ class BrowserWorker(threading.Thread):
                 "human_preset": h_mode if use_humanize else "default",
                 "extension_paths": extension_paths or None,
                 "args": extra_args,
+                "profile": self.profile,
             }
             launch_kwargs.update(runtime_kwargs)
             context = launch_persistent_context(folder, **launch_kwargs)

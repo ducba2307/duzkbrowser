@@ -326,8 +326,18 @@ def _append_runtime_env_args(args: list[str], profile: dict[str, Any] | None) ->
     if color_scheme == "dark" and "--force-dark-mode" not in args:
         args.append("--force-dark-mode")
 
+    device_mode = str(profile.get("device_mode") or "desktop").strip().lower()
+    # Never zoom desktop Chromium UI via --force-device-scale-factor (causes 150-200% zoom on 1080p
+    # monitors and breaks screen/availWidth geometry + triggers crashes on FP158). Only apply
+    # --force-device-scale-factor for mobile emulation or explicit opt-in fp_force_scale_factor=True.
     raw_dpr = profile.get("fp_dpr")
-    if raw_dpr not in (None, "", 0, "0", "0.0"):
+    if (device_mode.startswith("mobile_") or bool(profile.get("fp_force_scale_factor"))) and raw_dpr not in (
+        None,
+        "",
+        0,
+        "0",
+        "0.0",
+    ):
         with suppress(TypeError, ValueError):
             dpr = float(raw_dpr)
             if 0.5 <= dpr <= 4.0 and not any(a.startswith("--force-device-scale-factor=") for a in args):
@@ -338,7 +348,6 @@ def _append_runtime_env_args(args: list[str], profile: dict[str, Any] | None) ->
         if not any(a.startswith("--force-webrtc-ip-handling-policy=") for a in args):
             args.append(f"--force-webrtc-ip-handling-policy={webrtc_policy}")
 
-    device_mode = str(profile.get("device_mode") or "desktop").strip().lower()
     if device_mode.startswith("mobile_") and "--touch-events=enabled" not in args:
         args.append("--touch-events=enabled")
 
@@ -569,6 +578,11 @@ class FingerprintChromiumAdapter:
 
         if profile.get("fp_noise") is False:
             args.append("--disable-spoofing=canvas,audio,clientrects,gpu")
+        else:
+            # adryfish/fingerprint-chromium 158 C++ canvas patch crashes renderers on iphey.com;
+            # disable ONLY C++ canvas spoofing here and let duzk_engine.stealth_runtime provide
+            # safe, deterministic Canvas 2D noise while preserving C++ audio/clientrects/gpu/brand.
+            args.append("--disable-spoofing=canvas")
         _append_runtime_env_args(args, profile)
         return args
 
@@ -750,10 +764,24 @@ ADAPTERS: dict[str, EngineAdapter] = {
 }
 
 
-def engine_capabilities(kind: str | None = None) -> dict[str, bool]:
-    """Return supported C++ anti-detect spoofing capabilities for an engine kind."""
+def engine_capabilities(kind: str | None = None, *, with_runtime_bridge: bool = False) -> dict[str, bool]:
+    """Return supported anti-detect spoofing capabilities for an engine kind."""
     norm = (kind or DEFAULT_ENGINE_KIND).strip()
     if norm == FingerprintChromiumAdapter.kind:
+        if with_runtime_bridge:
+            return {
+                "gpu_spoof": True,
+                "storage_quota": True,
+                "taskbar_height": True,
+                "fonts_dir": False,
+                "webrtc_ip": False,
+                "screen_override": True,
+                "noise_flag": True,
+                "timezone_flag": True,
+                "locale_flag": True,
+                "brand_override": True,
+                "runtime_bridge": True,
+            }
         return {
             "gpu_spoof": False,
             "storage_quota": False,
@@ -765,6 +793,7 @@ def engine_capabilities(kind: str | None = None) -> dict[str, bool]:
             "timezone_flag": True,
             "locale_flag": True,
             "brand_override": True,
+            "runtime_bridge": False,
         }
     if norm == CamoufoxSlotAdapter.kind:
         return {
@@ -778,6 +807,7 @@ def engine_capabilities(kind: str | None = None) -> dict[str, bool]:
             "timezone_flag": False,
             "locale_flag": False,
             "brand_override": False,
+            "runtime_bridge": False,
         }
     return {
         "gpu_spoof": True,
@@ -790,6 +820,7 @@ def engine_capabilities(kind: str | None = None) -> dict[str, bool]:
         "timezone_flag": True,
         "locale_flag": True,
         "brand_override": True,
+        "runtime_bridge": False,
     }
 
 

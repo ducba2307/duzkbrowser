@@ -1743,6 +1743,7 @@ def _run_default_workflow_batch(
                 human_preset=h_mode if use_humanize else "default",
                 extension_paths=extension_paths or None,
                 args=extra_args,
+                profile=profile,
             )
             pages = getattr(context, "pages", None) or []
             page = pages[0] if pages else context.new_page()

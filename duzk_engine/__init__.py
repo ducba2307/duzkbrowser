@@ -57,10 +57,18 @@ from .session_tools import (
     kill_process_tree_verified,
     scrub_url_secrets,
 )
+from .stealth_runtime import (
+    BRIDGE_DIR_NAME,
+    build_runtime_profile_spec,
+    build_stealth_init_script,
+    ensure_runtime_bridge_extension,
+    needs_runtime_bridge,
+)
 
 __all__ = [
     "ADAPTERS",
     "BACKCONNECT_PROVIDERS",
+    "BRIDGE_DIR_NAME",
     "CamoufoxSlotAdapter",
     "CloakLegacy146Adapter",
     "COUNTRY_LOCALE_MAP",
@@ -76,12 +84,15 @@ __all__ = [
     "align_brand_version",
     "build_args",
     "build_launch_options",
+    "build_runtime_profile_spec",
+    "build_stealth_init_script",
     "build_sticky_proxy",
     "default_cache_roots",
     "deterministic_storage_quota",
     "download_media_ytdlp",
     "engine_capabilities",
     "ensure_geoip_db",
+    "ensure_runtime_bridge_extension",
     "expand_macro",
     "extract_major_version",
     "get_adapter",
@@ -96,6 +107,7 @@ __all__ = [
     "list_installed_engines",
     "load_engine_config",
     "maybe_resolve_geoip",
+    "needs_runtime_bridge",
     "normalize_proxy_url",
     "parse_version_tuple",
     "persistent_seed_args",
