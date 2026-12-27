@@ -1,4 +1,4 @@
-"""Unit & integration tests for cloak_mcp_server.py."""
+"""Unit & integration tests for duzk_mcp_server.py."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 import account_vault
 import analytics_core
 import api_server
-import cloak_mcp_server as mcp
+import duzk_mcp_server as mcp
 import creator_ops
 import manager_core as core
 

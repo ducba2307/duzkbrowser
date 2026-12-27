@@ -18,7 +18,7 @@ import urllib.request
 import analytics_core
 import api_server
 import automation_scheduler
-import cloak_mcp_server as mcp
+import duzk_mcp_server as mcp
 import content_affiliate
 import creator_ops
 from duzk_engine import aria_snapshot as aria

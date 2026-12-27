@@ -18,8 +18,8 @@
 - **Báo cáo KPI Kênh** (`analytics_core.py`): Thu thập số liệu via network-intercept/CDP, tính delta tăng/giảm, phát hiện biến động follower/view và xuất CSV/XLSX.
 
 ### 3. AI Agent Native: 53 MCP Tools & REST API v2 (`127.0.0.1:19995`)
-- **MCP Server (53 tools)** ([cloak_mcp_server.py](cloak_mcp_server.py)): Hỗ trợ cả `stdio` (`python app.py --mcp` / `DuzkBrowserManager.exe --mcp`) và Streamable HTTP (`POST /mcp`, tương thích spec `2025-06-18` / `2026-07-28`), MCP Resources, 5 Prompts, ARIA `[eN]` snapshots, highlight refs, live CDP action recorder, 1-click cài cấu hình MCP cho Antigravity / Cursor / Claude Desktop / Claude Code (`mcp_config_writer.py`).
-- **Local REST API v1/v2** ([api_server.py](api_server.py)): Xác thực Bearer Token, đối xứng 100% schema (`GET /api/v2/schema`), hỗ trợ đầy đủ CRUD hồ sơ, OTP 2FA, cookies, proxy sticky, sync platform, `POST /api/v2/profiles/diversify-fingerprints`, schedules, analytics và campaign runner.
+- **MCP Server (53 tools)** ([src/server/duzk_mcp_server.py](src/server/duzk_mcp_server.py)): Hỗ trợ cả `stdio` (`python app.py --mcp` / `DuzkBrowserManager.exe --mcp`) và Streamable HTTP (`POST /mcp`, tương thích spec `2025-06-18` / `2026-07-28`), MCP Resources, 5 Prompts, ARIA `[eN]` snapshots, highlight refs, live CDP action recorder, 1-click cài cấu hình MCP cho Antigravity / Cursor / Claude Desktop / Claude Code (`src/server/mcp_config_writer.py`).
+- **Local REST API v1/v2** ([src/server/api_server.py](src/server/api_server.py)): Xác thực Bearer Token, đối xứng 100% schema (`GET /api/v2/schema`), hỗ trợ đầy đủ CRUD hồ sơ, OTP 2FA, cookies, proxy sticky, sync platform, `POST /api/v2/profiles/diversify-fingerprints`, schedules, analytics và campaign runner.
 
 ### 4. Làm video affiliate và đăng Facebook Page, Instagram, Threads
 Mở **Video & đăng bài** ở menu trái. Tab **Kết nối** hướng dẫn từng bước và có sẵn link tới trang cần mở.
@@ -51,6 +51,28 @@ Giá xem ngày 26/12/2026, hãy kiểm tra lại trên trang của từng dịch
 - Bài có link affiliate tự thêm dòng công khai tiếp thị liên kết; video tự thêm ghi chú giọng đọc hoặc cảnh tạo bằng AI.
 - Key và token được mã hóa bằng Windows DPAPI trong `data/social.json`; App secret không được lưu. Video nằm trong `data/videos/`.
 
+## Cấu trúc thư mục dự án
+
+```text
+DuzkBrowser/
+├── app.py                     # Điểm khởi chạy GUI & CLI (--mcp, --smoke-test)
+├── DuzkBrowserManager.spec    # Cấu hình đóng gói PyInstaller
+├── duzk_engine/               # Lõi anti-detect Chromium v2 Hybrid (engines, launcher, stealth_runtime, geoip, human)
+├── src/
+│   ├── core/                  # Quản lý hồ sơ, pool vân tay, extensions, vault 2FA, sync, team
+│   ├── automation/            # Đồng bộ cửa sổ, workflow, warmup, scheduler, creator ops, social, video
+│   ├── server/                # Local REST API, MCP server (duzk_mcp_server.py), config writer, notifier
+│   └── ui/                    # Giao diện dark/light theme, components và các hộp thoại chức năng
+├── extensions/                # Extension đóng gói sẵn (cookies-manager, affiliate-clipper, cleanview-blocker)
+├── assets/                    # Mẫu CSV nhập hồ sơ và tài nguyên tĩnh
+├── scripts/                   # Script build & chạy ứng dụng (build_app.ps1, run_app.bat, run_debug.bat)
+├── docs/                      # Tài liệu kiến trúc, nghiên cứu và lộ trình phát triển
+├── tests/                     # Bộ kiểm thử tự động (31 bộ test)
+├── engines/                   # (Local, gitignored) Lõi Chromium cục bộ (Fingerprint-Chromium 158, Legacy 146)
+├── data/                      # (Local, gitignored) Hồ sơ, cookie, mật khẩu DPAPI, backup
+└── releases/                  # (Local, gitignored) Gói ZIP portable sạch dữ liệu
+```
+
 ## Cài đặt từ mã nguồn
 
 Yêu cầu Windows 10/11. App không chạy trên macOS hoặc Linux.
@@ -64,11 +86,11 @@ python -m venv .venv
 ## Kiểm thử & Đóng gói Windows `.exe`
 
 ```powershell
-# Chạy toàn bộ unit test (251+ test) và smoke tests
-python -m unittest discover -s . -p "test_*.py" -v
-python app.py --smoke-test
-python app.py --ui-smoke-test
+# Chạy toàn bộ unit test và smoke tests
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v
+.\.venv\Scripts\python.exe app.py --smoke-test
+.\.venv\Scripts\python.exe app.py --ui-smoke-test
 
 # Đóng gói thành EXE + file ZIP portable sạch dữ liệu trong thư mục releases\
-powershell -ExecutionPolicy Bypass -File .\build_app.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\build_app.ps1
 ```

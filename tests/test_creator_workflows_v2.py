@@ -25,7 +25,7 @@ import manager_core as core
 import workflow_core
 
 
-EXT_DIR = Path(__file__).resolve().parent / "extensions" / "affiliate-clipper"
+EXT_DIR = Path(__file__).resolve().parent.parent / "extensions" / "affiliate-clipper"
 NODE_BIN = shutil.which("node")
 
 

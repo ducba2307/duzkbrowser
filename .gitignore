@@ -1,5 +1,7 @@
-# Local runtime & private profile data (cookies, sessions, DPAPI secrets, backups)
+# Local runtime, engines, archives & private profile data (cookies, sessions, DPAPI secrets, backups)
 data/
+engines/
+archive/
 backups/
 logs/
 CloakBrowserData/

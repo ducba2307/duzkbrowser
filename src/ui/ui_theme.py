@@ -14,7 +14,9 @@ from typing import Any
 
 DEFAULT_MODE = "dark"
 VALID_MODES = ("dark", "light")
-DEFAULT_PREFS_PATH = Path(__file__).resolve().parent / "data" / "ui-theme.json"
+_THEME_FILE = Path(__file__).resolve()
+_PROJECT_ROOT = _THEME_FILE.parents[2] if _THEME_FILE.parent.name == "ui" else _THEME_FILE.parent
+DEFAULT_PREFS_PATH = _PROJECT_ROOT / "data" / "ui-theme.json"
 
 DARK_PALETTE: dict[str, str] = {
     "bg": "#020617",

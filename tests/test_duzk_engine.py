@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import api_server
-import cloak_mcp_server as mcp
+import duzk_mcp_server as mcp
 import content_affiliate as ca
 import duzk_engine
 import manager_core as core
@@ -239,7 +239,7 @@ class TestMcpLockApiClipAndExtensionSafety(unittest.TestCase):
             self.assertFalse((Path(tmp) / pid / ".manager.lock").exists())
 
     def test_api_affiliate_clip_endpoint_and_extension_hygiene(self) -> None:
-        ext_dir = Path(__file__).resolve().parent / "extensions" / "affiliate-clipper"
+        ext_dir = Path(__file__).resolve().parent.parent / "extensions" / "affiliate-clipper"
         self.assertFalse((ext_dir / "page_hook.js").exists())
         manifest = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
         self.assertNotIn("clipboardRead", manifest["permissions"])

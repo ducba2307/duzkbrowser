@@ -11,7 +11,7 @@ import urllib.request
 from pathlib import Path
 
 import api_server
-import cloak_mcp_server as mcp
+import duzk_mcp_server as mcp
 import duzk_engine
 from duzk_engine.engines import (
     CloakLegacy146Adapter,

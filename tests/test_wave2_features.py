@@ -18,7 +18,7 @@ from unittest.mock import MagicMock, patch
 
 import analytics_core
 import api_server
-import cloak_mcp_server as mcp
+import duzk_mcp_server as mcp
 import creator_ops
 from duzk_engine import aria_snapshot as aria
 

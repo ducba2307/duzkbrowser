@@ -133,7 +133,7 @@ def build_mcp_entry(
         root = Path(app_dir) if app_dir else core.APP_ROOT
         return {
             "command": py,
-            "args": [str((root / "cloak_mcp_server.py").resolve())],
+            "args": [str((root / "src" / "server" / "duzk_mcp_server.py").resolve())],
         }
 
     # Streamable HTTP (2025/2026 MCP)

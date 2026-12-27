@@ -12,7 +12,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-DEFAULT_EXTENSIONS_ROOT = Path(__file__).resolve().parent / "extensions"
+_MODULE_FILE = Path(__file__).resolve()
+_PROJECT_ROOT = _MODULE_FILE.parents[2] if _MODULE_FILE.parent.name == "core" else _MODULE_FILE.parent
+DEFAULT_EXTENSIONS_ROOT = _PROJECT_ROOT / "extensions"
 VALID_ASSIGN_MODES = ("add", "replace", "remove")
 
 _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9_-]+")

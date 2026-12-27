@@ -122,6 +122,8 @@ def default_cache_roots(app_root: Path | None = None) -> list[Path]:
 
     candidates.extend(
         [
+            base / "engines",
+            Path("D:/VIBECODE/DuzkBrowser/engines"),
             base.parent / "DuzkBrowserData" / "cache",
             base.parent / "CloakBrowserData" / "cache",
             Path("D:/VIBECODE/DuzkBrowserData/cache"),
@@ -152,7 +154,7 @@ def preferred_download_cache_root(app_root: Path | None = None) -> Path:
         if root.is_dir():
             return root
     base = (app_root or APP_ROOT).resolve()
-    primary = base.parent / "DuzkBrowserData" / "cache"
+    primary = base / "engines"
     primary.mkdir(parents=True, exist_ok=True)
     return primary
 

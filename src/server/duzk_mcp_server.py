@@ -30,6 +30,20 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+if not getattr(sys, "frozen", False):
+    _MCP_FILE = Path(__file__).resolve()
+    _MCP_ROOT = _MCP_FILE.parents[2] if _MCP_FILE.parent.name == "server" else _MCP_FILE.parent
+    for _sub in (
+        _MCP_ROOT,
+        _MCP_ROOT / "src" / "core",
+        _MCP_ROOT / "src" / "automation",
+        _MCP_ROOT / "src" / "server",
+        _MCP_ROOT / "src" / "ui",
+    ):
+        _s = str(_sub)
+        if _s not in sys.path:
+            sys.path.insert(0, _s)
+
 import account_discovery
 import account_vault
 import analytics_core
@@ -4827,7 +4841,7 @@ def build_mcp_client_config(
         root = Path(app_dir) if app_dir else core.APP_ROOT
         server_entry = {
             "command": str(py),
-            "args": [str((root / "cloak_mcp_server.py").resolve())],
+            "args": [str((root / "src" / "server" / "duzk_mcp_server.py").resolve())],
         }
     return {
         "mcpServers": {

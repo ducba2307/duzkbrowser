@@ -41,8 +41,9 @@ def _resolve_app_root() -> Path:
             return Path(os.environ[env_name]).resolve()
 
     base = Path(__file__).resolve().parent
-    if (base / "data").exists():
-        return base
+    for candidate in (base, base.parent, base.parent.parent):
+        if (candidate / "data").exists() or (candidate / "duzk_engine").exists():
+            return candidate
 
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).resolve().parent
@@ -70,18 +71,19 @@ def _resolve_cache_root(app_root: Path) -> Path:
     for candidate in duzk_engine.default_cache_roots(app_root):
         if candidate.exists():
             return candidate
-    return app_root.parent / "DuzkBrowserData" / "cache"
+    return app_root / "engines"
 
 
 def _resolve_cloak_source(app_root: Path) -> Path:
     for candidate in [
+        app_root / "archive" / "cloakbrowser-upstream",
         app_root.parent / "CloakBrowser",
         Path("D:/VIBECODE/CloakBrowser"),
         Path("D:/CloakBrowser"),
     ]:
         if candidate.exists():
             return candidate
-    return app_root.parent / "CloakBrowser"
+    return app_root / "archive" / "cloakbrowser-upstream"
 
 
 APP_ROOT = _resolve_app_root()

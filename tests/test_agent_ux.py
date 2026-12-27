@@ -236,7 +236,7 @@ class TestMcpConfigWriter(unittest.TestCase):
                 app_dir=tmp,
             )
             self.assertEqual(stdio_entry["command"], "C:/Python/python.exe")
-            self.assertEqual(stdio_entry["args"], [str((Path(tmp) / "cloak_mcp_server.py").resolve())])
+            self.assertEqual(stdio_entry["args"], [str((Path(tmp) / "src" / "server" / "duzk_mcp_server.py").resolve())])
 
             exe_entry = mcp_config_writer.build_mcp_entry(
                 "stdio",

@@ -166,7 +166,11 @@ def _get_process_image_path(pid: int) -> str:
                 pass
 
 
-_DEFAULT_CACHE_MARKERS: tuple[str, ...] = ("DuzkBrowserData/cache", "CloakBrowserData/cache")
+_DEFAULT_CACHE_MARKERS: tuple[str, ...] = (
+    "DuzkBrowser/engines",
+    "DuzkBrowserData/cache",
+    "CloakBrowserData/cache",
+)
 
 
 # ---------------------------------------------------------------------------

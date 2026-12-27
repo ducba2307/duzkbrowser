@@ -5,7 +5,8 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules
 source = Path(SPECPATH)
 
 datas = [
-    (str(source / 'profile_import_template.csv'), '.'),
+    (str(source / 'assets' / 'profile_import_template.csv'), 'assets'),
+    (str(source / 'assets' / 'profile_import_template.csv'), '.'),
     (str(source / 'extensions'), 'extensions'),
 ]
 binaries = []
@@ -27,7 +28,7 @@ hiddenimports = [
     'fingerprint_pool',
     'sync_core',
     'account_discovery',
-    'cloak_mcp_server',
+    'duzk_mcp_server',
     'creator_ops',
     'analytics_core',
     'automation_scheduler',
@@ -52,7 +53,13 @@ hiddenimports += tmp_ret[2]
 
 a = Analysis(
     [str(source / 'app.py')],
-    pathex=[str(source)],
+    pathex=[
+        str(source),
+        str(source / 'src' / 'core'),
+        str(source / 'src' / 'automation'),
+        str(source / 'src' / 'server'),
+        str(source / 'src' / 'ui'),
+    ],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,

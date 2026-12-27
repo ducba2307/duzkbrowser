@@ -16,7 +16,7 @@ import urllib.error
 import urllib.request
 
 import api_server
-import cloak_mcp_server
+import duzk_mcp_server
 import extensions_core
 import manager_core as core
 import mcp_config_writer
@@ -323,8 +323,8 @@ class LocalAPIDialog(tk.Toplevel):
     @staticmethod
     def _build_mcp_config() -> dict:
         if getattr(sys, "frozen", False):
-            return cloak_mcp_server.build_mcp_client_config(exe_path=sys.executable)
-        return cloak_mcp_server.build_mcp_client_config(
+            return duzk_mcp_server.build_mcp_client_config(exe_path=sys.executable)
+        return duzk_mcp_server.build_mcp_client_config(
             python_exe=sys.executable,
             app_dir=str(core.APP_ROOT),
         )

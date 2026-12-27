@@ -36,12 +36,25 @@ for _stream_name in ("stdout", "stderr"):
         setattr(sys, _stream_name, _sink)
         _WINDOWED_STREAM_SINKS.append(_sink)
 
+if not getattr(sys, "frozen", False):
+    _REPO_ROOT = Path(__file__).resolve().parent
+    for _sub in (
+        _REPO_ROOT,
+        _REPO_ROOT / "src" / "core",
+        _REPO_ROOT / "src" / "automation",
+        _REPO_ROOT / "src" / "server",
+        _REPO_ROOT / "src" / "ui",
+    ):
+        _s = str(_sub)
+        if _s not in sys.path:
+            sys.path.insert(0, _s)
+
 import account_discovery
 import account_vault
 import analytics_core
 import api_server
 import automation_scheduler
-import cloak_mcp_server
+import duzk_mcp_server
 import content_affiliate
 import creator_ops
 import extensions_core
@@ -7492,9 +7505,9 @@ class CloakManager(tk.Tk):
         with lock:
             srv = getattr(self, "_http_mcp_server", None)
             if srv is None:
-                import cloak_mcp_server
+                import duzk_mcp_server
 
-                srv = cloak_mcp_server.McpStdioServer()
+                srv = duzk_mcp_server.McpStdioServer()
                 self._http_mcp_server = srv
         return srv.handle_message(message)
 
@@ -11202,7 +11215,7 @@ def main() -> int:
     )
     args = parser.parse_args()
     if args.mcp:
-        return cloak_mcp_server.main()
+        return duzk_mcp_server.main()
     if args.install_mcp:
         return run_install_mcp_cli(
             args.install_mcp,

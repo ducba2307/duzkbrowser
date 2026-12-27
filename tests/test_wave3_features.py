@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 import uuid
 
-import cloak_mcp_server as mcp
+import duzk_mcp_server as mcp
 import creator_ops
 from duzk_engine import session_tools
 import manager_core as core

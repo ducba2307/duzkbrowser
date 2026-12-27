@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest.mock import MagicMock, patch
 
-import cloak_mcp_server as mcp
+import duzk_mcp_server as mcp
 import creator_ops as ops
 import manager_core as core
 
