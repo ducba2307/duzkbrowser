@@ -82,20 +82,30 @@ def build_runtime_profile_spec(
 
     quota_mb = _resolve_storage_quota(int(seed), prof)
     dpr = _to_float(prof.get("fp_dpr"))
+    gpu_renderer = str(prof.get("fp_gpu_renderer") or "").strip()
+    gpu_low = gpu_renderer.lower()
+    is_high_gpu = any(k in gpu_low for k in ("rtx 40", "rtx 30", "rx 7", "rx 68", "rx 67", "arc(tm) a7"))
+    seed_int = int(seed)
+    rtt_buckets = (50, 50, 100, 100, 150)
+    downlink_buckets = (6.4, 7.8, 8.9, 10.0, 10.0, 9.45)
 
     return {
         "engine_kind": str(engine_kind or ""),
-        "seed": int(seed),
+        "seed": seed_int,
         "platform": platform_val,
         "device_mode": device_mode,
         "gpu_vendor": str(prof.get("fp_gpu_vendor") or "").strip(),
-        "gpu_renderer": str(prof.get("fp_gpu_renderer") or "").strip(),
+        "gpu_renderer": gpu_renderer,
+        "gpu_max_tex": 16384 if is_high_gpu else 8192,
         "screen_width": sw,
         "screen_height": sh,
         "avail_width": avail_w,
         "avail_height": avail_h,
         "storage_quota_bytes": int(quota_mb) * 1024 * 1024,
         "dpr": dpr,
+        "max_touch_points": 5 if device_mode.startswith("mobile_") else 0,
+        "net_rtt": rtt_buckets[seed_int % len(rtt_buckets)],
+        "net_downlink": downlink_buckets[(seed_int // 7) % len(downlink_buckets)],
         "canvas_noise": bool(prof.get("fp_noise", True)),
         "webrtc_policy": str(prof.get("fp_webrtc_policy") or "default").strip().lower(),
     }
@@ -160,7 +170,7 @@ def build_stealth_init_script(
         "  }\n"
         "} catch (_) {}\n"
         "\n"
-        "// 3. WebGL1 & WebGL2 GPU vendor/renderer parity\n"
+        "// 3. WebGL1 & WebGL2 GPU vendor/renderer + coherent tier limits\n"
         "try {\n"
         "  if (CFG.gpu_vendor || CFG.gpu_renderer) {\n"
         "    const _patchGL = function(Ctor) {\n"
@@ -169,6 +179,8 @@ def build_stealth_init_script(
         "      const wrapped = function getParameter(param) {\n"
         "        if (param === 37445 && CFG.gpu_vendor) return CFG.gpu_vendor;\n"
         "        if (param === 37446 && CFG.gpu_renderer) return CFG.gpu_renderer;\n"
+        "        if (param === 3379 && CFG.gpu_max_tex) return CFG.gpu_max_tex;\n"
+        "        if (param === 34024 && CFG.gpu_max_tex) return CFG.gpu_max_tex;\n"
         "        return orig.apply(this, arguments);\n"
         "      };\n"
         "      _markNative(wrapped, 'getParameter');\n"
@@ -176,6 +188,51 @@ def build_stealth_init_script(
         "    };\n"
         "    _patchGL(window.WebGLRenderingContext);\n"
         "    _patchGL(window.WebGL2RenderingContext);\n"
+        "  }\n"
+        "} catch (_) {}\n"
+        "\n"
+        "// 3b. Navigator maxTouchPoints & NetworkInformation realism\n"
+        "try {\n"
+        "  if (typeof CFG.max_touch_points === 'number') {\n"
+        "    _defineGetter(Navigator.prototype, 'maxTouchPoints', CFG.max_touch_points);\n"
+        "  }\n"
+        "  const connProto = window.NetworkInformation && window.NetworkInformation.prototype;\n"
+        "  if (connProto && CFG.net_rtt && CFG.net_downlink) {\n"
+        "    _defineGetter(connProto, 'rtt', CFG.net_rtt);\n"
+        "    _defineGetter(connProto, 'downlink', CFG.net_downlink);\n"
+        "    _defineGetter(connProto, 'effectiveType', '4g');\n"
+        "  }\n"
+        "} catch (_) {}\n"
+        "\n"
+        "// 3c. Per-seed synthetic MediaDevices IDs (prevents cross-profile host mic/cam hash leak)\n"
+        "try {\n"
+        "  const mdProto = window.MediaDevices && window.MediaDevices.prototype;\n"
+        "  if (mdProto && mdProto.enumerateDevices && CFG.seed) {\n"
+        "    const _hexSeed = function(salt) {\n"
+        "      let h = (CFG.seed ^ salt) >>> 0, out = '';\n"
+        "      for (let i = 0; i < 8; i++) {\n"
+        "        h = (Math.imul(h ^ (h >>> 15), 2246822519) + 3266489917) >>> 0;\n"
+        "        out += h.toString(16).padStart(8, '0');\n"
+        "      }\n"
+        "      return out;\n"
+        "    };\n"
+        "    const origEnum = mdProto.enumerateDevices;\n"
+        "    const wrappedEnum = function enumerateDevices() {\n"
+        "      return origEnum.apply(this, arguments).then(function(list) {\n"
+        "        const grpA = _hexSeed(101), grpV = _hexSeed(202);\n"
+        "        const out = [\n"
+        "          { deviceId: 'default', kind: 'audioinput', label: '', groupId: grpA },\n"
+        "          { deviceId: 'communications', kind: 'audioinput', label: '', groupId: grpA },\n"
+        "          { deviceId: 'default', kind: 'audiooutput', label: '', groupId: grpA },\n"
+        "        ];\n"
+        "        if ((CFG.seed % 3) !== 0) {\n"
+        "          out.push({ deviceId: _hexSeed(303), kind: 'videoinput', label: '', groupId: grpV });\n"
+        "        }\n"
+        "        return out.map(function(d) { return Object.assign({ toJSON: function() { return d; } }, d); });\n"
+        "      });\n"
+        "    };\n"
+        "    _markNative(wrappedEnum, 'enumerateDevices');\n"
+        "    Object.defineProperty(mdProto, 'enumerateDevices', { value: wrappedEnum, writable: true, configurable: true });\n"
         "  }\n"
         "} catch (_) {}\n"
         "\n"

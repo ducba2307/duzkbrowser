@@ -857,49 +857,119 @@ REAL_DEVICE_CONFIGS: list[dict[str, Any]] = [
     },
 ]
 
+_ACCEPT_LANG_POOLS: dict[str, tuple[str, ...]] = {
+    "vi": (
+        "vi-VN,vi,en-US,en",
+        "vi-VN,vi,en",
+        "vi,en-US,en",
+        "vi-VN,vi",
+        "vi-VN,vi,en-GB,en",
+        "en-US,en,vi-VN,vi",
+        "vi,en,en-US",
+        "vi-VN,vi,fr-FR,en-US,en",
+    ),
+    "en": (
+        "en-US,en",
+        "en-US,en,en-GB",
+        "en-GB,en,en-US",
+        "en-US,en,es",
+    ),
+}
+
+_VN_CITY_COORDS: tuple[tuple[float, float], ...] = (
+    (21.0285, 105.8542),  # Ha Noi
+    (10.8231, 106.6297),  # Ho Chi Minh
+    (16.0544, 108.2022),  # Da Nang
+    (20.8449, 106.6881),  # Hai Phong
+    (10.0452, 105.7469),  # Can Tho
+    (10.9574, 106.8427),  # Bien Hoa
+    (12.2388, 109.1967),  # Nha Trang
+    (16.4637, 107.5909),  # Hue
+    (10.9804, 106.6519),  # Binh Duong
+    (21.1861, 106.0763),  # Bac Ninh
+    (10.3460, 107.0843),  # Vung Tau
+    (18.6796, 105.6813),  # Vinh
+)
+
 # Coherent hardware matrix pools for collision-free procedural synthesis across 100+ profiles
 _SYNTH_DESKTOP_POOLS: dict[str, dict[str, Any]] = {
     "windows": {
         "brands": ("Chrome", "Chrome", "Edge"),
-        "platform_versions": ("15.0.0", "14.0.0", "13.0.0", "10.0.0"),
+        "platform_versions": ("19.0.0", "15.0.0", "14.0.0", "13.0.0", "10.0.0"),
         "gpus": (
+            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce GTX 1060 6GB Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce GTX 1650 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 SUPER Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 Ti Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 2060 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 2060 SUPER Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 2070 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 2070 SUPER Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 2080 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 3050 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 3050 Laptop GPU Direct3D11 vs_5_0 ps_5_0, D3D11)"),
             ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Laptop GPU Direct3D11 vs_5_0 ps_5_0, D3D11)"),
             ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Ti Direct3D11 vs_5_0 ps_5_0, D3D11)"),
             ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 3070 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 3070 Ti Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 3080 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 4050 Laptop GPU Direct3D11 vs_5_0 ps_5_0, D3D11)"),
             ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Laptop GPU Direct3D11 vs_5_0 ps_5_0, D3D11)"),
             ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Ti Direct3D11 vs_5_0 ps_5_0, D3D11)"),
             ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
             ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 SUPER Direct3D11 vs_5_0 ps_5_0, D3D11)"),
-            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 3050 Laptop GPU Direct3D11 vs_5_0 ps_5_0, D3D11)"),
-            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 2060 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
-            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 SUPER Direct3D11 vs_5_0 ps_5_0, D3D11)"),
-            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce GTX 1650 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
-            ("Google Inc. (Intel)", "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)"),
-            ("Google Inc. (Intel)", "ANGLE (Intel, Intel(R) UHD Graphics 770 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
-            ("Google Inc. (Intel)", "ANGLE (Intel, Intel(R) UHD Graphics 730 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Ti SUPER Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 4080 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (Intel)", "ANGLE (Intel, Intel(R) UHD Graphics 620 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
             ("Google Inc. (Intel)", "ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (Intel)", "ANGLE (Intel, Intel(R) UHD Graphics 730 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (Intel)", "ANGLE (Intel, Intel(R) UHD Graphics 750 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (Intel)", "ANGLE (Intel, Intel(R) UHD Graphics 770 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (Intel)", "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (Intel)", "ANGLE (Intel, Intel(R) Arc(TM) A580 Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)"),
             ("Google Inc. (Intel)", "ANGLE (Intel, Intel(R) Arc(TM) A750 Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (Intel)", "ANGLE (Intel, Intel(R) Arc(TM) A770 Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (Intel)", "ANGLE (Intel, Intel(R) Arc(TM) Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (AMD)", "ANGLE (AMD, AMD Radeon(TM) RX 580 Series Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (AMD)", "ANGLE (AMD, AMD Radeon RX 5700 XT Direct3D11 vs_5_0 ps_5_0, D3D11)"),
             ("Google Inc. (AMD)", "ANGLE (AMD, AMD Radeon RX 6600 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (AMD)", "ANGLE (AMD, AMD Radeon RX 6600 XT Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (AMD)", "ANGLE (AMD, AMD Radeon RX 6650 XT Direct3D11 vs_5_0 ps_5_0, D3D11)"),
             ("Google Inc. (AMD)", "ANGLE (AMD, AMD Radeon RX 6700 XT Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (AMD)", "ANGLE (AMD, AMD Radeon RX 6800 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
             ("Google Inc. (AMD)", "ANGLE (AMD, AMD Radeon RX 7600 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (AMD)", "ANGLE (AMD, AMD Radeon RX 7700 XT Direct3D11 vs_5_0 ps_5_0, D3D11)"),
             ("Google Inc. (AMD)", "ANGLE (AMD, AMD Radeon RX 7800 XT Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+            ("Google Inc. (AMD)", "ANGLE (AMD, AMD Radeon 680M Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)"),
             ("Google Inc. (AMD)", "ANGLE (AMD, AMD Radeon 780M Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)"),
             ("Google Inc. (AMD)", "ANGLE (AMD, AMD Radeon(TM) Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)"),
         ),
-        "compute": (("4", "8"), ("6", "8"), ("6", "16"), ("8", "8"), ("8", "16"), ("12", "16"), ("12", "32"), ("16", "16"), ("16", "32"), ("20", "32")),
+        "compute": (
+            ("4", "8"), ("6", "8"), ("6", "16"), ("8", "8"), ("8", "16"),
+            ("10", "16"), ("12", "16"), ("12", "32"), ("14", "16"), ("14", "32"),
+            ("16", "16"), ("16", "32"), ("20", "32"), ("24", "32"),
+        ),
         "displays": (
             ("1366", "768", "1"),
+            ("1440", "900", "1"),
+            ("1536", "864", "1"),
             ("1600", "900", "1"),
+            ("1680", "1050", "1"),
             ("1920", "1080", "1"),
             ("1920", "1080", "1.25"),
-            ("1920", "1200", "1.25"),
+            ("1920", "1200", "1"),
+            ("2048", "1152", "1"),
             ("2256", "1504", "1.5"),
+            ("2560", "1080", "1"),
             ("2560", "1440", "1"),
             ("2560", "1440", "1.25"),
-            ("2560", "1600", "1.5"),
+            ("2560", "1600", "1"),
+            ("2880", "1800", "1.5"),
             ("3440", "1440", "1"),
             ("3840", "2160", "1.5"),
-            ("3840", "2160", "2"),
         ),
         "taskbars_win11": ("44", "48", "52"),
         "taskbars_win10": ("36", "40", "44"),
@@ -1057,13 +1127,24 @@ def _enrich_desktop_params(
         out["fp_taskbar_height"] = ""
     if str(out.get("fp_color_scheme") or "").strip() in ("", "auto"):
         out["fp_color_scheme"] = generator.choice(("auto", "light", "dark"))
-    if not str(out.get("fp_webrtc_policy") or "").strip():
+    if not str(out.get("fp_webrtc_policy") or "").strip() or str(out.get("fp_webrtc_policy") or "").strip() == "default":
         out["fp_webrtc_policy"] = generator.choice(
-            ("default_public_interface_only", "default_public_interface_only", "disable_non_proxied_udp", "default")
+            ("default_public_interface_only", "default_public_interface_only", "disable_non_proxied_udp")
         )
     if not str(out.get("humanize_mode") or "").strip():
         out["humanize_mode"] = generator.choice(HUMANIZE_MODES)
-    out.setdefault("fp_noise", True)
+    if not str(out.get("fp_accept_lang") or "").strip():
+        loc = str(out.get("locale") or "vi-VN").strip().lower()
+        lang_bucket = "en" if loc.startswith("en") else "vi"
+        out["fp_accept_lang"] = generator.choice(_ACCEPT_LANG_POOLS[lang_bucket])
+    if not str(out.get("fp_location") or "").strip():
+        tz = str(out.get("timezone") or "Asia/Ho_Chi_Minh").strip()
+        if tz in ("Asia/Ho_Chi_Minh", "Asia/Saigon", ""):
+            base_lat, base_lon = generator.choice(_VN_CITY_COORDS)
+            lat = base_lat + generator.uniform(-0.035, 0.035)
+            lon = base_lon + generator.uniform(-0.035, 0.035)
+            out["fp_location"] = f"{lat:.4f},{lon:.4f}"
+    out["fp_noise"] = True
     return out
 
 
@@ -1072,15 +1153,17 @@ def synthesize_device_config(
     persona: str = "windows",
     device_mode: str = "desktop",
     avoid_signatures: set[tuple[Any, ...]] | None = None,
+    avoid_gpus: set[str] | None = None,
     rng: random.Random | None = None,
 ) -> dict[str, Any]:
-    """Generate a coherent hardware configuration, avoiding collisions with *avoid_signatures*."""
+    """Generate a coherent hardware configuration, avoiding collisions with *avoid_signatures* and *avoid_gpus*."""
     generator = rng or random
     mode_norm = str(device_mode or "desktop").strip().lower()
     persona_norm = str(persona or "windows").strip().lower()
     if persona_norm not in _SYNTH_DESKTOP_POOLS:
         persona_norm = "windows"
     taken = avoid_signatures or set()
+    taken_gpus = {g.lower() for g in (avoid_gpus or set()) if g}
 
     if mode_norm in ("mobile_ios", "mobile_android"):
         candidates = list_device_presets(device_mode=mode_norm)
@@ -1096,9 +1179,40 @@ def synthesize_device_config(
         return chosen
 
     pool = _SYNTH_DESKTOP_POOLS[persona_norm]
-    # First try unused verified real-device presets for maximum realism
+    # Prefer unused GPU models first for maximum visual/WebGL diversity across sibling profiles
+    unused_gpus = [pair for pair in pool["gpus"] if pair[1].lower() not in taken_gpus]
+    if unused_gpus:
+        for _ in range(120):
+            brand = generator.choice(pool["brands"])
+            plat_ver = generator.choice(pool["platform_versions"])
+            gpu_vendor, gpu_renderer = generator.choice(unused_gpus)
+            cores, ram = generator.choice(pool["compute"])
+            width, height, dpr = generator.choice(pool["displays"])
+            cand = {
+                "id": f"synth-{persona_norm}-{brand.lower()}-{width}x{height}-{cores}c",
+                "label": f"{persona_norm.title()} ({brand}) • {cores}C/{ram}GB • {width}x{height}",
+                "persona": persona_norm,
+                "device_mode": "desktop",
+                "fp_brand": brand,
+                "fp_brand_version": DEFAULT_BRAND_VERSIONS.get(brand, ""),
+                "fp_platform_version": plat_ver,
+                "fp_gpu_vendor": gpu_vendor,
+                "fp_gpu_renderer": gpu_renderer,
+                "fp_hardware_concurrency": cores,
+                "fp_device_memory": ram,
+                "fp_screen_width": width,
+                "fp_screen_height": height,
+                "fp_dpr": dpr,
+            }
+            if profile_hardware_signature(cand) not in taken:
+                return _enrich_desktop_params(cand, persona_norm=persona_norm, generator=generator)
+
+    # Next try unused verified real-device presets for maximum realism
     presets = list_device_presets(device_mode="desktop", persona=persona_norm)
     generator.shuffle(presets)
+    for preset in presets:
+        if profile_hardware_signature(preset) not in taken and preset.get("fp_gpu_renderer", "").lower() not in taken_gpus:
+            return _enrich_desktop_params(preset, persona_norm=persona_norm, generator=generator)
     for preset in presets:
         if profile_hardware_signature(preset) not in taken:
             return _enrich_desktop_params(preset, persona_norm=persona_norm, generator=generator)
@@ -1167,6 +1281,8 @@ _EXTENDED_FP_FIELDS: tuple[str, ...] = (
     "fp_storage_quota",
     "fp_color_scheme",
     "fp_webrtc_policy",
+    "fp_accept_lang",
+    "fp_location",
     "humanize_mode",
     "fp_noise",
 )
@@ -1178,6 +1294,7 @@ def diversify_profiles_hardware(
     force_duplicates: bool = True,
     force_all: bool = False,
     include_params: bool = True,
+    preserve_persona: bool = False,
     target_ids: set[str] | None = None,
     rng: random.Random | None = None,
 ) -> dict[str, Any]:
@@ -1188,14 +1305,21 @@ def diversify_profiles_hardware(
     """
     generator = rng or random
     claimed: set[tuple[Any, ...]] = set()
+    claimed_gpus: set[str] = set()
     if not force_all:
         for prof in profiles:
             if has_configured_hardware(prof):
                 claimed.add(profile_hardware_signature(prof))
+                gpu = str(prof.get("fp_gpu_renderer") or "").strip().lower()
+                if gpu:
+                    claimed_gpus.add(gpu)
     elif target_ids is not None:
         for prof in profiles:
             if prof.get("id") not in target_ids and has_configured_hardware(prof):
                 claimed.add(profile_hardware_signature(prof))
+                gpu = str(prof.get("fp_gpu_renderer") or "").strip().lower()
+                if gpu:
+                    claimed_gpus.add(gpu)
 
     updated_ids: list[str] = []
     repaired_duplicates = 0
@@ -1222,17 +1346,29 @@ def diversify_profiles_hardware(
                 p_norm = str(prof.get("persona") or "windows").strip().lower()
                 enriched = _enrich_desktop_params(prof, persona_norm=p_norm, generator=generator)
                 changed = False
-                for key in ("fp_dpr", "fp_taskbar_height", "fp_storage_quota", "fp_color_scheme", "fp_webrtc_policy", "humanize_mode"):
+                for key in (
+                    "fp_dpr",
+                    "fp_taskbar_height",
+                    "fp_storage_quota",
+                    "fp_color_scheme",
+                    "fp_webrtc_policy",
+                    "fp_accept_lang",
+                    "fp_location",
+                    "humanize_mode",
+                ):
                     if not str(prof.get(key) or "").strip() and enriched.get(key):
                         prof[key] = enriched[key]
                         changed = True
+                if prof.get("fp_noise") is not True:
+                    prof["fp_noise"] = True
+                    changed = True
                 if changed:
                     updated_ids.append(str(prof.get("id") or ""))
             continue
 
         target_mode = str(prof.get("device_mode") or "desktop").strip().lower()
         existing_persona = str(prof.get("persona") or "").strip().lower()
-        if force_all and target_mode == "desktop":
+        if force_all and target_mode == "desktop" and not preserve_persona:
             target_persona = persona_cycle[idx % len(persona_cycle)]
         elif existing_persona in _SYNTH_DESKTOP_POOLS:
             target_persona = existing_persona
@@ -1243,14 +1379,27 @@ def diversify_profiles_hardware(
             persona=target_persona,
             device_mode=target_mode,
             avoid_signatures=claimed,
+            avoid_gpus=claimed_gpus,
             rng=generator,
         )
         new_sig = profile_hardware_signature(chosen)
         claimed.add(new_sig)
         seen_unique.add(new_sig)
+        new_gpu = str(chosen.get("fp_gpu_renderer") or "").strip().lower()
+        if new_gpu:
+            claimed_gpus.add(new_gpu)
 
         for key in _EXTENDED_FP_FIELDS:
-            if not include_params and key in ("fp_dpr", "fp_taskbar_height", "fp_storage_quota", "fp_color_scheme", "fp_webrtc_policy", "humanize_mode"):
+            if not include_params and key in (
+                "fp_dpr",
+                "fp_taskbar_height",
+                "fp_storage_quota",
+                "fp_color_scheme",
+                "fp_webrtc_policy",
+                "fp_accept_lang",
+                "fp_location",
+                "humanize_mode",
+            ):
                 continue
             if key in chosen:
                 prof[key] = chosen[key]

@@ -3789,6 +3789,7 @@ def diversify_profiles(
     force_duplicates: bool = True,
     force_all: bool = False,
     include_params: bool = True,
+    preserve_persona: bool = False,
 ) -> dict:
     """Assign diverse real-device hardware & runtime parameters across profiles cleanly."""
     import fingerprint_pool as _fp_pool
@@ -3799,8 +3800,21 @@ def diversify_profiles(
         force_duplicates=bool(force_duplicates),
         force_all=bool(force_all),
         include_params=bool(include_params),
+        preserve_persona=bool(preserve_persona),
         target_ids=targets,
     )
+    # Keep Chrome/Edge fp_brand_version aligned with active installed Chromium core version
+    info = resolve_browser_binary()
+    core_ver = str(info.get("core_version") or info.get("version") or "").strip()
+    if core_ver:
+        for prof in store.profiles:
+            if targets is not None and prof.get("id") not in targets:
+                continue
+            brand = str(prof.get("fp_brand") or "").strip()
+            if brand in ("Chrome", "Edge"):
+                aligned = duzk_engine.align_brand_version(brand, str(prof.get("fp_brand_version") or ""), core_ver)
+                if aligned:
+                    prof["fp_brand_version"] = aligned
     if result.get("updated", 0) > 0:
         store.save()
     return {"ok": True, **result}
