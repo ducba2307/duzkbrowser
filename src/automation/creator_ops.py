@@ -1711,39 +1711,9 @@ def _run_default_workflow_batch(
 
             proxy_item = core.resolve_profile_proxy(profile, proxy_store)
             proxy = core.build_proxy(proxy_item)
-            auto_geo = bool(proxy and profile.get("auto_geo", True))
-            locale = None if auto_geo else (profile.get("locale") or "vi-VN")
-            timezone_id = None if auto_geo else (profile.get("timezone") or "Asia/Ho_Chi_Minh")
-            extension_paths = [
-                str(p)
-                for p in (profile.get("extensions") or [])
-                if str(p or "").strip() and Path(p).is_dir()
-            ]
-            seed = profile.get("fingerprint_seed")
-            if isinstance(seed, int) and 10_000 <= seed <= 99_999:
-                extra_args = list(core.secure_browser_args(seed, profile))
-                stealth_args = False
-            else:
-                extra_args = []
-                stealth_args = True
-
-            h_mode = str(profile.get("humanize_mode") or "default").strip().lower()
-            use_humanize = h_mode in ("default", "careful")
             context = duzk_engine.launch_persistent_context(
                 folder,
-                headless=bool(headless),
-                proxy=proxy,
-                geoip=auto_geo,
-                stealth_args=stealth_args,
-                chromium_sandbox=True,
-                locale=locale,
-                timezone=timezone_id,
-                viewport=None,
-                humanize=use_humanize,
-                human_preset=h_mode if use_humanize else "default",
-                extension_paths=extension_paths or None,
-                args=extra_args,
-                profile=profile,
+                **core.build_profile_launch_kwargs(profile, proxy, headless=bool(headless)),
             )
             pages = getattr(context, "pages", None) or []
             page = pages[0] if pages else context.new_page()
@@ -1754,17 +1724,7 @@ def _run_default_workflow_batch(
                 row_vars.update(variables_rows[idx % len(variables_rows)])
             row_vars.setdefault("profile_name", str(profile.get("name") or pid))
             row_vars.setdefault("account_username", str(profile.get("account_username") or ""))
-            # Inject decrypted 2FA secret / live OTP for fill_2fa & {{otp}} support
-            with suppress(Exception):
-                import account_vault
-
-                raw_sec = str(profile.get("account_2fa_secret") or "").strip()
-                if raw_sec and "account_2fa_secret" not in row_vars:
-                    sec = core.unprotect_secret(raw_sec)
-                    if sec:
-                        row_vars["account_2fa_secret"] = sec
-                        otp_val, _rem = account_vault.generate_totp(sec)
-                        row_vars.setdefault("otp", otp_val)
+            row_vars = core.profile_workflow_variables(profile, row_vars)
 
             wf_res = workflow_core.execute_playwright_workflow(
                 page,

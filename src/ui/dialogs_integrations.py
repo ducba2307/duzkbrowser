@@ -921,7 +921,12 @@ class CloudSyncDialog(tk.Toplevel):
                 self.on_synced()
             messagebox.showinfo(
                 "Nhận Sync E2E thành công",
-                f"Đã giải mã và nạp vào máy:\n• Hồ sơ: {res['profiles']}\n• Proxy: {res['proxies']}",
+                f"Đã giải mã và nạp vào máy:\n• Hồ sơ: {res['profiles']}\n• Proxy: {res['proxies']}"
+                + (
+                    f"\n\n{res['proxies_missing_password']} proxy từ gói cũ cần nhập lại mật khẩu."
+                    if res["proxies_missing_password"]
+                    else ""
+                ),
                 parent=self,
             )
         except Exception as exc:

@@ -116,7 +116,27 @@ Verified dependencies & P0 bugs across [CloakBrowserApp](file:///d:/VIBECODE/Clo
 
 ---
 
-## 6. Open Unknowns & Next Verification Steps
+## 6. Kiểm tra lõi `fingerprint-chromium` đang cài (2026-12-28)
+
+Chỉ quét chuỗi trong `chrome.dll` và chạy thử với máy chủ nội bộ; không dịch ngược lõi 146 của CloakBrowser (giấy phép cấm).
+
+- **Phiên bản thật**: thư mục và tag ghi `158.0.8127.107`, nhưng `chrome.exe` và `chrome.dll` đều là **`150.0.7871.186`**.
+- **Cờ có trong binary**: `--fingerprint`, `-platform`, `-platform-version`, `-brand`, `-brand-version`, `-hardware-concurrency`, `-memory`, `-screen-width`, `-screen-height`, `-location`, `-device-scale-factor`, `--disable-spoofing`, `--timezone`.
+- **Cờ app truyền nhưng binary không có**: `--fingerprint-webrtc-ip`, `--force-webrtc-ip-handling-policy`, `--edge-skip-compat-layer-relaunch`.
+- **WebRTC** (đếm gói UDP tới STUN nội bộ khi có proxy):
+
+| Cờ | Gói UDP đi ngoài proxy |
+|---|---|
+| Không có cờ | 0 |
+| `--force-webrtc-ip-handling-policy=default_public_interface_only` | 0 (bị bỏ qua) |
+| `--webrtc-ip-handling-policy=disable_non_proxied_udp` | 0 |
+| `--webrtc-ip-handling-policy=default_public_interface_only` | **5 (lộ IP)** |
+
+Không đổi `fp_webrtc_policy` sang tên cờ mới cho hồ sơ có proxy: hầu hết preset dùng `default_public_interface_only`. `duzk_engine.proxy_privacy_args` ghim giá trị an toàn.
+
+---
+
+## 7. Open Unknowns & Next Verification Steps
 
 1. Exact C++ diff of `adryfish/fingerprint-chromium` **`150.0.7871.186`** (source withheld upstream until Chrome 151); live passive probe comparing `146.0.7680.177.5` vs `150.0.7871.186` pending.
 2. Live behavior of `chrome.dll` `146` for `--fingerprint-fonts-dir`, `--fingerprint-taskbar-height`, and `--fingerprint-storage-quota` boundaries (flags verified compiled; exact edge values untested at runtime).

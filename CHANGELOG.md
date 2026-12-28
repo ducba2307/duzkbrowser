@@ -2,6 +2,11 @@
 
 ## Chưa phát hành
 
+- **Sửa lỗi**: Backup `.cbm` giữ được mật khẩu tài khoản và 2FA khi khôi phục ở máy khác. Backup cũ không giải mã được sẽ báo cần nhập lại, không dùng chuỗi mã hóa làm mật khẩu.
+- **Sửa lỗi**: Đồng bộ E2E chuyển đúng mật khẩu proxy, thư viện nội dung và link affiliate; dữ liệu vừa nhận không còn bị lần lưu sau ghi đè.
+- **Sửa lỗi**: Hồ sơ có proxy dừng đúng khi người dùng đóng cửa sổ; `fill_2fa` chạy được ở mọi cách mở hồ sơ.
+- **Sửa lỗi**: MCP từ chối ghi thẳng vào dữ liệu khi app đang mở mà Local API không phản hồi, tránh mất thay đổi.
+- **DuzkEngine**: Mọi đường mở hồ sơ qua Playwright dùng chung `build_profile_launch_kwargs`; thêm `pump_session`; ghim WebRTC đi qua proxy trên lõi fingerprint-chromium.
 - **Tính năng**: Làm video affiliate hàng loạt từ ảnh, clip thật: Gemini viết kịch bản và đọc tiếng Việt, clip mở đầu AI tùy chọn (Gemini Omni hoặc Muse Video), ghép 9:16 kèm phụ đề bằng ffmpeg. Phải xem từng video trước khi lên lịch.
 - **Tính năng**: Đăng ảnh, video từ máy qua Cloudflare R2; đăng video lên Facebook Page; nhập báo cáo CSV để biết video nào ra đơn.
 - **Tính năng**: Mục "Video & đăng bài" soạn bài, đăng ngay hoặc hẹn giờ lên Facebook Page, Instagram và Threads qua API chính thức của Meta; viết caption bằng Muse; trang Kết nối ghi rõ cần gì và cách lấy.

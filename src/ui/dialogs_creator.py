@@ -2372,31 +2372,9 @@ class WarmupQueueDialog(tk.Toplevel):
                 core.sync_profile_bookmarks(folder, profile.get("bookmarks") or None)
                 proxy_item = core.resolve_profile_proxy(profile, self.proxy_store)
                 proxy = core.build_proxy(proxy_item)
-                auto_geo = bool(proxy and profile.get("auto_geo", True))
-                locale = None if auto_geo else profile.get("locale") or "vi-VN"
-                timezone = None if auto_geo else profile.get("timezone") or "Asia/Ho_Chi_Minh"
-                extension_paths = [
-                    path
-                    for path in profile.get("extensions", [])
-                    if Path(path).is_dir()
-                ]
-                extra_args = list(core.secure_browser_args(profile["fingerprint_seed"], profile))
-                h_mode = str(profile.get("humanize_mode") or "default").strip().lower()
-                use_humanize = h_mode in ("default", "careful")
                 context = launch_persistent_context(
                     folder,
-                    headless=headless,
-                    proxy=proxy,
-                    geoip=auto_geo,
-                    stealth_args=False,
-                    chromium_sandbox=True,
-                    locale=locale,
-                    timezone=timezone,
-                    viewport=None,
-                    humanize=use_humanize,
-                    human_preset=h_mode if use_humanize else "default",
-                    extension_paths=extension_paths or None,
-                    args=extra_args,
+                    **core.build_profile_launch_kwargs(profile, proxy, headless=headless),
                 )
                 page = context.pages[0] if context.pages else context.new_page()
                 chosen_preset = (
@@ -2417,7 +2395,7 @@ class WarmupQueueDialog(tk.Toplevel):
                     on_log=lambda msg: self._ui_queue.put(("log", pid, f"[{pname}] {msg}")),
                     stop_event=self._stop_event,
                     screenshot_dir=core.DATA_ROOT / "screenshots" / pid,
-                    variables=wf_vars,
+                    variables=core.profile_workflow_variables(profile, wf_vars),
                 )
                 health_verdict = creator_ops.check_page_health_playwright(
                     page, platform=str(profile.get("platform") or "")

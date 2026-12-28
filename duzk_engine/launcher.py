@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote, urlparse, urlunparse
 
-from .engines import CloakLegacy146Adapter, get_adapter, resolve_browser_binary
+from .engines import CloakLegacy146Adapter, get_adapter, proxy_privacy_args, resolve_browser_binary
 from .geoip import resolve_proxy_exit_ip, resolve_proxy_geo_with_ip
 
 logger = logging.getLogger("duzkbrowser.launcher")
@@ -58,6 +58,28 @@ def _untrack_sleep_owner(owner: Any) -> None:
             del _sleep_owners[tid]
     if not _sleep_owners and time.sleep is _pumping_sleep:
         time.sleep = _real_sleep
+
+
+def pump_session(context: Any, stop_event: threading.Event, seconds: float = 0.6) -> bool:
+    """Wait while delivering Playwright events; return False once the session is over.
+
+    Playwright's sync API only processes "page closed" events while it is being driven,
+    so waiting on ``stop_event`` alone never notices that the user closed the window.
+    Must be called from the thread that launched ``context``.
+    """
+    deadline = time.monotonic() + seconds
+    while not stop_event.is_set():
+        try:
+            if not context.pages:
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return True
+            context._sync(asyncio.sleep(min(0.2, remaining)))
+        except Exception as exc:
+            logger.debug("Phiên trình duyệt đã kết thúc: %s", exc)
+            return False
+    return False
 
 
 def _read_seed_file(path: Path) -> int | None:
@@ -393,7 +415,9 @@ def build_launch_options(
         strict=geoip_strict,
     )
     proxy_kwargs, proxy_extra = resolve_proxy_config(proxy)
-    merged_args = _append_webrtc_exit_ip(args, exit_ip) + proxy_extra
+    merged_args = (
+        _append_webrtc_exit_ip(args, exit_ip) + proxy_extra + proxy_privacy_args(active_kind, proxy)
+    )
 
     chrome_args = build_args(
         stealth_args,

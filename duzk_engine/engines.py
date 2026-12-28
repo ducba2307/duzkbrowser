@@ -358,6 +358,18 @@ def _append_runtime_env_args(args: list[str], profile: dict[str, Any] | None) ->
         args.append(f"--accept-lang={accept_lang}")
 
 
+def proxy_privacy_args(engine_kind: str, proxy: Any) -> list[str]:
+    """Flags that keep WebRTC inside the proxy on engines without a WebRTC IP override.
+
+    fingerprint-chromium has no ``--fingerprint-webrtc-ip``, ignores the
+    ``--force-webrtc-ip-handling-policy`` name, and sends UDP around the proxy when
+    ``--webrtc-ip-handling-policy=default_public_interface_only`` is used.
+    """
+    if proxy and engine_kind == FingerprintChromiumAdapter.kind:
+        return ["--webrtc-ip-handling-policy=disable_non_proxied_udp"]
+    return []
+
+
 class CloakLegacy146Adapter:
     """Adapter for bundled offline keyless Cloak-era Chromium builds (e.g. 146.0.7680.177.5)."""
 

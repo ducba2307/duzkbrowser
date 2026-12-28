@@ -73,13 +73,7 @@ import warmup_presets
 import workflow_core
 
 
-def _safe_unprotect_secret(value: str) -> str:
-    if not value:
-        return ""
-    try:
-        return core.unprotect_secret(value)
-    except Exception:
-        return value
+_safe_unprotect_secret = core.reveal_secret
 
 
 _PROFILE_NUM_RE = re.compile(r"^\s*profile\s+(\d+)\b", re.IGNORECASE)
@@ -2350,6 +2344,11 @@ class ProfileDialog(tk.Toplevel):
             },
             encrypt_fn=core.protect_secret,
         )
+        # A secret this machine cannot decrypt is shown blank; saving must not erase it.
+        for field in ("account_password", "account_2fa_secret"):
+            stored = str(self.profile.get(field) or "")
+            if stored and not self.result.get(field) and not core.reveal_secret(stored):
+                self.result[field] = stored
         self._cancel_otp_ticker()
         self.destroy()
 
@@ -5311,13 +5310,9 @@ class BrowserWorker(threading.Thread):
                 if not payload:
                     continue
                 wf_steps = payload["steps"] if isinstance(payload, dict) else payload
-                wf_vars = dict(payload.get("variables") or {}) if isinstance(payload, dict) else {}
-                with suppress(Exception):
-                    sec_2fa = account_vault.read_account_secrets(self.profile, decrypt_fn=_safe_unprotect_secret).get("account_2fa_secret", "").strip()
-                    if sec_2fa:
-                        wf_vars.setdefault("account_2fa_secret", sec_2fa)
-                        otp_val, _rem = account_vault.generate_totp(sec_2fa)
-                        wf_vars.setdefault("otp", otp_val)
+                wf_vars = core.profile_workflow_variables(
+                    self.profile, payload.get("variables") if isinstance(payload, dict) else None
+                )
                 done_event = payload.get("done_event") if isinstance(payload, dict) else None
                 result_box = payload.get("result_box") if isinstance(payload, dict) else None
                 wf_logs: list[str] = []
@@ -5436,41 +5431,16 @@ class BrowserWorker(threading.Thread):
             if not proxy:
                 self._run_standalone(profile_id, core.profile_folder(profile_id))
                 return
-            from duzk_engine import launch_persistent_context
+            from duzk_engine import launch_persistent_context, pump_session
 
             folder = core.profile_folder(profile_id)
             core.sync_profile_bookmarks(folder, self.profile.get("bookmarks") or None)
-            auto_geo = bool(proxy and self.profile.get("auto_geo", True))
-            locale = None if auto_geo else self.profile.get("locale") or "vi-VN"
-            timezone = None if auto_geo else self.profile.get("timezone") or "Asia/Ho_Chi_Minh"
-            extension_paths = core.launch_extension_paths(self.profile)
-            extra_args = list(core.secure_browser_args(self.profile["fingerprint_seed"], self.profile))
-            if self.debug_port:
-                extra_args.extend([
-                    f"--remote-debugging-port={self.debug_port}",
-                    "--remote-debugging-address=127.0.0.1",
-                ])
-            h_mode = str(self.profile.get("humanize_mode") or "default").strip().lower()
-            use_humanize = h_mode in ("default", "careful")
-            runtime_kwargs = fingerprint_pool.get_runtime_context_kwargs(self.profile)
-            launch_kwargs: dict = {
-                "headless": False,
-                "proxy": proxy,
-                "geoip": auto_geo,
-                "geoip_strict": False,
-                "stealth_args": False,
-                "chromium_sandbox": True,
-                "locale": locale,
-                "timezone": timezone,
-                "viewport": runtime_kwargs.pop("viewport", None),
-                "humanize": use_humanize,
-                "human_preset": h_mode if use_humanize else "default",
-                "extension_paths": extension_paths or None,
-                "args": extra_args,
-                "profile": self.profile,
-            }
-            launch_kwargs.update(runtime_kwargs)
-            context = launch_persistent_context(folder, **launch_kwargs)
+            context = launch_persistent_context(
+                folder,
+                **core.build_profile_launch_kwargs(
+                    self.profile, proxy, headless=False, debug_port=self.debug_port
+                ),
+            )
             page = context.pages[0] if context.pages else context.new_page()
             if self.debug_port:
                 self.ws_endpoint = self._normalize_ws_endpoint(
@@ -5498,19 +5468,16 @@ class BrowserWorker(threading.Thread):
                 except Exception as exc:
                     self.events.put(("log", profile_id, f"Không tải được {url}: {exc}"))
 
-            while not self.stop_event.wait(0.6):
-                try:
-                    if not context.pages:
-                        break
-                except Exception:
-                    break
+            while pump_session(context, self.stop_event, 0.6):
                 try:
                     payload = self.workflow_queue.get_nowait()
                 except queue.Empty:
                     payload = None
                 if payload:
                     wf_steps = payload["steps"] if isinstance(payload, dict) else payload
-                    wf_vars = payload.get("variables") if isinstance(payload, dict) else None
+                    wf_vars = core.profile_workflow_variables(
+                        self.profile, payload.get("variables") if isinstance(payload, dict) else None
+                    )
                     done_event = payload.get("done_event") if isinstance(payload, dict) else None
                     result_box = payload.get("result_box") if isinstance(payload, dict) else None
                     wf_logs: list[str] = []
@@ -8453,14 +8420,7 @@ class CloakManager(tk.Tk):
 
                         ctx = launch_persistent_context(
                             tmp_dir,
-                            headless=False,
-                            proxy=proxy,
-                            geoip=True,
-                            geoip_strict=False,
-                            stealth_args=False,
-                            chromium_sandbox=True,
-                            viewport=None,
-                            args=core.secure_browser_args(seed, temp_profile),
+                            **core.build_profile_launch_kwargs(temp_profile, proxy, headless=False),
                         )
                         try:
                             page = ctx.pages[0] if ctx.pages else ctx.new_page()

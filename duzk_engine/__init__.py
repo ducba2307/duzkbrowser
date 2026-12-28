@@ -20,6 +20,7 @@ from .engines import (
     load_engine_config,
     parse_version_tuple,
     preferred_download_cache_root,
+    proxy_privacy_args,
     resolve_browser_binary,
     save_engine_config,
 )
@@ -41,6 +42,7 @@ from .launcher import (
     maybe_resolve_geoip,
     normalize_proxy_url,
     persistent_seed_args,
+    pump_session,
     resolve_proxy_config,
 )
 from .session_tools import (
@@ -112,6 +114,8 @@ __all__ = [
     "parse_version_tuple",
     "persistent_seed_args",
     "preferred_download_cache_root",
+    "proxy_privacy_args",
+    "pump_session",
     "resolve_browser_binary",
     "resolve_proxy_config",
     "resolve_proxy_exit_ip",

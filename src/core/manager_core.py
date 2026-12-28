@@ -24,6 +24,7 @@ from contextlib import suppress
 from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote, unquote, urlparse
 
 from xlsx_lite import read_dicts as read_xlsx_dicts
@@ -32,7 +33,9 @@ from xlsx_lite import write_table as write_xlsx_table
 
 APP_VERSION = "7.0.0"
 
+import account_vault
 import duzk_engine
+import fingerprint_pool as _fp_pool
 
 
 def _resolve_app_root() -> Path:
@@ -290,6 +293,55 @@ def unprotect_secret(value: str) -> str:
     finally:
         ctypes.windll.kernel32.LocalFree(out_blob.pbData)
         del keepalive
+
+
+PORTABLE_SECRET_FIELDS = ("proxy_password", "account_password", "account_2fa_secret")
+
+
+def reveal_secret(value: str) -> str:
+    """Decrypt a stored secret, or return "" when this Windows account cannot open it.
+
+    Legacy plaintext is returned unchanged. Ciphertext is never returned: callers would
+    otherwise type or display it as if it were the password.
+    """
+    if not value:
+        return ""
+    try:
+        return unprotect_secret(value)
+    except Exception:
+        return "" if account_vault.is_encrypted_secret(value) else value
+
+
+def export_portable_secrets(profile: dict) -> None:
+    """Replace machine-bound ciphertext in ``profile`` with ``*_plain`` fields (in place)."""
+    for field in PORTABLE_SECRET_FIELDS:
+        stored = str(profile.pop(field, "") or "")
+        plain = reveal_secret(stored)
+        if stored and not plain:
+            raise ValueError(
+                f"Không giải mã được '{field}' trên máy này. Hãy nhập lại trong hồ sơ rồi backup."
+            )
+        profile[f"{field}_plain"] = plain
+
+
+def restore_portable_secrets(profile: dict) -> None:
+    """Re-encrypt ``*_plain`` fields for this machine (in place).
+
+    Backups made before account secrets were portable still hold the source machine's
+    ciphertext; it is kept when readable here, otherwise cleared and reported.
+    """
+    lost: list[str] = []
+    for field in PORTABLE_SECRET_FIELDS:
+        key = f"{field}_plain"
+        if key in profile:
+            profile[field] = protect_secret(str(profile.pop(key) or ""))
+        elif profile.get(field) and not reveal_secret(str(profile[field])):
+            profile[field] = ""
+            lost.append(field)
+    if lost:
+        profile["last_error"] = (
+            "Backup cũ tạo từ máy khác, không giải mã được: " + ", ".join(lost) + ". Hãy nhập lại."
+        )
 
 
 def ensure_dirs() -> None:
@@ -600,6 +652,62 @@ def launch_extension_paths(profile: dict) -> list[str]:
     ]
 
 
+def build_profile_launch_kwargs(
+    profile: dict,
+    proxy: str | None,
+    *,
+    headless: bool,
+    debug_port: int | None = None,
+) -> dict[str, Any]:
+    """Single source of truth for opening a saved profile through DuzkEngine.
+
+    Every launch path must use this, so that one profile always presents one identity.
+    """
+    auto_geo = bool(proxy and profile.get("auto_geo", True))
+    humanize_mode = str(profile.get("humanize_mode") or "default").strip().lower()
+    humanize = humanize_mode in ("default", "careful")
+    seed = profile.get("fingerprint_seed")
+    has_seed = isinstance(seed, int) and 10_000 <= seed <= 99_999
+    # Without a valid seed the engine keeps a per-folder one instead (stealth_args).
+    args = list(secure_browser_args(seed, profile)) if has_seed else []
+    if debug_port:
+        args.extend(
+            [f"--remote-debugging-port={int(debug_port)}", "--remote-debugging-address=127.0.0.1"]
+        )
+    return {
+        "headless": bool(headless),
+        "proxy": proxy,
+        "geoip": auto_geo,
+        "geoip_strict": False,
+        "stealth_args": not has_seed,
+        "chromium_sandbox": True,
+        "locale": None if auto_geo else (profile.get("locale") or "vi-VN"),
+        "timezone": None if auto_geo else (profile.get("timezone") or "Asia/Ho_Chi_Minh"),
+        "viewport": None,
+        "humanize": humanize,
+        "human_preset": humanize_mode if humanize else "default",
+        "extension_paths": launch_extension_paths(profile) or None,
+        "args": args,
+        "profile": profile,
+        **_fp_pool.get_runtime_context_kwargs(profile),
+    }
+
+
+def profile_workflow_variables(
+    profile: dict, variables: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Return workflow variables plus the profile's 2FA secret and current OTP."""
+    merged = dict(variables or {})
+    secret = str(merged.get("account_2fa_secret") or "").strip() or reveal_secret(
+        str(profile.get("account_2fa_secret") or "").strip()
+    )
+    if secret:
+        merged["account_2fa_secret"] = secret
+        with suppress(ValueError):
+            merged.setdefault("otp", account_vault.generate_totp(secret)[0])
+    return merged
+
+
 def attach_cookies_extension_to_profiles(store: "ProfileStore") -> int:
     """Ensure the built-in Cookies Manager extension is attached to every profile."""
     if not COOKIES_EXTENSION_DIR.is_dir():
@@ -855,6 +963,9 @@ class RuntimeJournal:
 class ProfileStore(JsonStore):
     def __init__(self, path: Path = CONFIG_FILE):
         super().__init__(path, "profiles")
+
+    def load(self) -> None:
+        super().load()
         self.profiles = self.items
         if self._migrate():
             self.save()
@@ -1011,6 +1122,9 @@ class ProfileStore(JsonStore):
 class ProxyStore(JsonStore):
     def __init__(self, path: Path = PROXY_FILE):
         super().__init__(path, "proxies")
+
+    def load(self) -> None:
+        super().load()
         self.proxies = self.items
 
     def save(self) -> None:
@@ -2421,6 +2535,20 @@ class AppInstanceLock(ProfileLock):
             ) from exc
 
 
+def manager_instance_running(data_root: Path | None = None) -> bool:
+    """Tell whether a GUI holds the instance lock, without ever taking the lock itself."""
+    if os.name != "nt":
+        return False
+    try:
+        with (Path(data_root or DATA_ROOT) / ".manager-instance.lock").open("rb") as handle:
+            handle.read(1)
+    except PermissionError:  # the byte is range-locked by the running GUI
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def backup_profile(profile: dict, password: str) -> Path:
     if len(password) < 6:
         raise ValueError("Mật khẩu backup phải có ít nhất 6 ký tự.")
@@ -2431,9 +2559,7 @@ def backup_profile(profile: dict, password: str) -> Path:
     if not folder.exists():
         folder.mkdir(parents=True)
     profile_copy = json.loads(json.dumps(profile))
-    profile_copy["proxy_password_plain"] = unprotect_secret(
-        profile_copy.pop("proxy_password", "")
-    )
+    export_portable_secrets(profile_copy)
     with tempfile.TemporaryDirectory(prefix="cbm-backup-", dir=DATA_ROOT) as temp_name:
         archive = Path(temp_name) / "profile.zip"
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zip_handle:
@@ -2509,8 +2635,7 @@ def restore_profile_backup(path: Path, password: str, store: ProfileStore) -> di
             shutil.rmtree(destination, ignore_errors=True)
             raise
 
-    plain_password = profile.pop("proxy_password_plain", "")
-    profile["proxy_password"] = protect_secret(plain_password)
+    restore_portable_secrets(profile)
     store.profiles.append(profile)
     store._migrate()
     store.save()
@@ -3417,6 +3542,7 @@ def _launch_cookie_context(profile: dict):
         locale=profile.get("locale") or "vi-VN",
         timezone=profile.get("timezone") or "Asia/Ho_Chi_Minh",
         args=secure_browser_args(profile["fingerprint_seed"], profile),
+        profile=profile,
     )
 
 

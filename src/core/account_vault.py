@@ -226,7 +226,7 @@ def generate_totp(
     return otp, remaining
 
 
-def _is_already_encrypted(value: str) -> bool:
+def is_encrypted_secret(value: str) -> bool:
     """Detect DPAPI blobs or explicitly prefixed ciphertext to avoid double-encryption."""
     if not value:
         return False
@@ -286,7 +286,7 @@ def apply_account_fields(
         if not val:
             profile[key] = ""
             continue
-        if encrypt_fn is not None and not _is_already_encrypted(val):
+        if encrypt_fn is not None and not is_encrypted_secret(val):
             profile[key] = encrypt_fn(val)
         else:
             profile[key] = val

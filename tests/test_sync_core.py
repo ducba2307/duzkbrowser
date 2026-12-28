@@ -53,12 +53,12 @@ class TestSyncCore(unittest.TestCase):
                 encoding="utf-8",
             )
             (machine_a / "proxies.json").write_text(
-                json.dumps({"proxies": [{"id": "px1", "server": "1.2.3.4:8080", "password": _enc_a("px_pass")}]}),
+                json.dumps({"proxies": [{"id": "px1", "proxy_server": "http://1.2.3.4:8080", "proxy_password": _enc_a("px_pass")}]}),
                 encoding="utf-8",
             )
             (machine_a / "workflows.json").write_text(json.dumps({"workflows": [{"id": "w1", "name": "Warmup"}]}), encoding="utf-8")
-            (machine_a / "content-library.json").write_text(json.dumps({"contents": [{"id": "c1", "title": "Cap 1"}]}), encoding="utf-8")
-            (machine_a / "affiliate-links.json").write_text(json.dumps({"links": [{"id": "l1", "name": "Shopee 1"}]}), encoding="utf-8")
+            (machine_a / "contents.json").write_text(json.dumps({"contents": [{"id": "c1", "title": "Cap 1"}]}), encoding="utf-8")
+            (machine_a / "affiliate_links.json").write_text(json.dumps({"links": [{"id": "l1", "name": "Shopee 1"}]}), encoding="utf-8")
 
             # Machine B already has p2
             (machine_b / "profiles.json").write_text(
@@ -94,6 +94,9 @@ class TestSyncCore(unittest.TestCase):
             self.assertEqual(_dec_b(p1["account_password"]), "acc_pass")
             self.assertEqual(_dec_b(p1["account_2fa_secret"]), "JBSWY3DPEHPK3PXP")
             self.assertEqual(_dec_b(p1["proxy_password"]), "px_pass")
+
+            b_proxies = json.loads((machine_b / "proxies.json").read_text(encoding="utf-8"))["proxies"]
+            self.assertEqual(_dec_b(b_proxies[0]["proxy_password"]), "px_pass")
 
             cfg = sync_core.save_sync_config(machine_b, {"sync_folder": str(cloud_dir)})
             loaded = sync_core.load_sync_config(machine_b)

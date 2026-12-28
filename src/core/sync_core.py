@@ -113,14 +113,34 @@ def _encrypt_profile_secrets(profiles: list[dict], encrypt_fn: Callable[[str], s
     return out
 
 
+def recover_legacy_proxy_secrets(
+    incoming: list[dict], current: list[dict]
+) -> tuple[list[dict], int]:
+    """Handle bundles whose proxy passwords are still the source machine's ciphertext.
+
+    Keeps this machine's own password for the same proxy id, else clears it.
+    Returns the proxies and how many passwords must be typed again.
+    """
+    local = {p.get("id"): str(p.get("proxy_password") or "") for p in current if p.get("id")}
+    out: list[dict] = []
+    missing = 0
+    for proxy in incoming:
+        item = copy.deepcopy(proxy)
+        if item.get("proxy_password"):
+            item["proxy_password"] = local.get(item.get("id"), "")
+            missing += not item["proxy_password"]
+        out.append(item)
+    return out, missing
+
+
 def _decrypt_proxy_secrets(proxies: list[dict], decrypt_fn: Callable[[str], str] | None) -> list[dict]:
     dec = decrypt_fn or (lambda v: v)
     out: list[dict] = []
     for proxy in proxies:
         item = copy.deepcopy(proxy)
-        val = str(item.get("password") or "")
+        val = str(item.get("proxy_password") or "")
         if val:
-            item["password"] = dec(val)
+            item["proxy_password"] = dec(val)
         out.append(item)
     return out
 
@@ -130,9 +150,9 @@ def _encrypt_proxy_secrets(proxies: list[dict], encrypt_fn: Callable[[str], str]
     out: list[dict] = []
     for proxy in proxies:
         item = copy.deepcopy(proxy)
-        val = str(item.get("password") or "")
+        val = str(item.get("proxy_password") or "")
         if val:
-            item["password"] = enc(val)
+            item["proxy_password"] = enc(val)
         out.append(item)
     return out
 
@@ -154,8 +174,8 @@ def export_e2e_sync_bundle(
     profiles_raw = _read_json_safe(root / "profiles.json", {"profiles": []})
     proxies_raw = _read_json_safe(root / "proxies.json", {"proxies": []})
     workflows_raw = _read_json_safe(root / "workflows.json", {"workflows": []})
-    content_raw = _read_json_safe(root / "content-library.json", {"contents": []})
-    affiliate_raw = _read_json_safe(root / "affiliate-links.json", {"links": []})
+    content_raw = _read_json_safe(root / "contents.json", {"contents": []})
+    affiliate_raw = _read_json_safe(root / "affiliate_links.json", {"links": []})
     bookmarks_raw = _read_json_safe(root / "default-bookmarks.json", [])
 
     profiles = _decrypt_profile_secrets(list(profiles_raw.get("profiles") or []), decrypt_fn)
@@ -166,6 +186,7 @@ def export_e2e_sync_bundle(
 
     envelope = {
         "schema": 1,
+        "proxy_secrets": "plain",
         "exported_at": datetime.now().isoformat(timespec="seconds"),
         "profiles": profiles,
         "proxies": proxies,
@@ -257,7 +278,14 @@ def import_e2e_sync_bundle(
     root.mkdir(parents=True, exist_ok=True)
 
     inc_profiles = _encrypt_profile_secrets(list(envelope.get("profiles") or []), encrypt_fn)
-    inc_proxies = _encrypt_proxy_secrets(list(envelope.get("proxies") or []), encrypt_fn)
+    proxies_missing_password = 0
+    if envelope.get("proxy_secrets") == "plain":
+        inc_proxies = _encrypt_proxy_secrets(list(envelope.get("proxies") or []), encrypt_fn)
+    else:
+        inc_proxies, proxies_missing_password = recover_legacy_proxy_secrets(
+            list(envelope.get("proxies") or []),
+            list(_read_json_safe(root / "proxies.json", {"proxies": []}).get("proxies") or []),
+        )
     inc_workflows = list(envelope.get("workflows") or [])
     inc_contents = list(envelope.get("contents") or [])
     inc_links = list(envelope.get("links") or [])
@@ -273,8 +301,8 @@ def import_e2e_sync_bundle(
         cur_profiles = list(_read_json_safe(root / "profiles.json", {"profiles": []}).get("profiles") or [])
         cur_proxies = list(_read_json_safe(root / "proxies.json", {"proxies": []}).get("proxies") or [])
         cur_workflows = list(_read_json_safe(root / "workflows.json", {"workflows": []}).get("workflows") or [])
-        cur_contents = list(_read_json_safe(root / "content-library.json", {"contents": []}).get("contents") or [])
-        cur_links = list(_read_json_safe(root / "affiliate-links.json", {"links": []}).get("links") or [])
+        cur_contents = list(_read_json_safe(root / "contents.json", {"contents": []}).get("contents") or [])
+        cur_links = list(_read_json_safe(root / "affiliate_links.json", {"links": []}).get("links") or [])
 
         final_profiles = _merge_by_id(cur_profiles, inc_profiles)
         final_proxies = _merge_by_id(cur_proxies, inc_proxies)
@@ -285,8 +313,8 @@ def import_e2e_sync_bundle(
     _atomic_write_json(root / "profiles.json", {"profiles": final_profiles})
     _atomic_write_json(root / "proxies.json", {"proxies": final_proxies})
     _atomic_write_json(root / "workflows.json", {"workflows": final_workflows})
-    _atomic_write_json(root / "content-library.json", {"contents": final_contents})
-    _atomic_write_json(root / "affiliate-links.json", {"links": final_links})
+    _atomic_write_json(root / "contents.json", {"contents": final_contents})
+    _atomic_write_json(root / "affiliate_links.json", {"links": final_links})
     if inc_bookmarks:
         _atomic_write_json(root / "default-bookmarks.json", inc_bookmarks)
 
@@ -296,5 +324,6 @@ def import_e2e_sync_bundle(
         "workflows": len(final_workflows),
         "contents": len(final_contents),
         "links": len(final_links),
+        "proxies_missing_password": proxies_missing_password,
         "imported_at": datetime.now().isoformat(timespec="seconds"),
     }

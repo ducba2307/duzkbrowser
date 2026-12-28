@@ -115,13 +115,7 @@ TOOL_REST_PARITY: tuple[tuple[str, str, str], ...] = (
 )
 
 
-def _safe_unprotect(value: str) -> str:
-    if not value:
-        return ""
-    try:
-        return core.unprotect_secret(value)
-    except Exception:
-        return value
+_safe_unprotect = core.reveal_secret
 
 
 def _no_proxy_opener() -> urllib.request.OpenerDirector:
@@ -264,35 +258,12 @@ class StandaloneBrowserManager:
                 ctx = None
                 try:
                     import duzk_engine
-                    import fingerprint_pool
 
-                    extra_args = list(core.secure_browser_args(int(profile["fingerprint_seed"]), profile))
-                    extra_args.extend(
-                        [
-                            f"--remote-debugging-port={port}",
-                            "--remote-debugging-address=127.0.0.1",
-                        ]
-                    )
-                    auto_geo = bool(profile.get("auto_geo", True))
-                    h_mode = str(profile.get("humanize_mode") or "default").strip().lower()
-                    use_humanize = h_mode in ("default", "careful")
-                    runtime_kwargs = fingerprint_pool.get_runtime_context_kwargs(profile)
                     ctx = duzk_engine.launch_persistent_context(
                         folder,
-                        headless=bool(headless),
-                        proxy=proxy,
-                        geoip=auto_geo,
-                        geoip_strict=False,
-                        stealth_args=False,
-                        chromium_sandbox=True,
-                        locale=None if auto_geo else locale,
-                        timezone=None if auto_geo else timezone,
-                        humanize=use_humanize,
-                        human_preset=h_mode if use_humanize else "default",
-                        extension_paths=extension_paths or None,
-                        args=extra_args,
-                        profile=profile,
-                        **runtime_kwargs,
+                        **core.build_profile_launch_kwargs(
+                            profile, proxy, headless=headless, debug_port=port
+                        ),
                     )
                     state["ws"] = self._normalize_ws(self._probe_ws_endpoint(port, timeout=15.0), port)
                     ready.set()
@@ -301,12 +272,8 @@ class StandaloneBrowserManager:
                         target = page if idx == 0 else ctx.new_page()
                         with suppress(Exception):
                             target.goto(u, wait_until="domcontentloaded", timeout=30000)
-                    while not stop_evt.wait(0.5):
-                        try:
-                            if not ctx.pages:
-                                break
-                        except Exception:
-                            break
+                    while duzk_engine.pump_session(ctx, stop_evt, 0.5):
+                        pass
                 except Exception as exc:
                     state["error"] = str(exc)
                     ready.set()
@@ -378,6 +345,7 @@ class StandaloneBrowserManager:
             ]
             if proxy:
                 command.append(f"--proxy-server={proxy}")
+                command.extend(duzk_engine.proxy_privacy_args(active_kind, proxy))
             if headless:
                 command.append("--headless=new")
             if os.name == "nt":
@@ -1340,6 +1308,29 @@ class HybridBackend:
         except Exception:
             return False
 
+    def _writable(self, factory: Any) -> Any:
+        """Open a store for direct writing, refusing while a GUI owns the same files.
+
+        The GUI keeps profiles in memory and rewrites the whole file on save, so a
+        direct write made while it is open would be silently lost.
+        """
+        if core.manager_instance_running(self.data_root):
+            raise RuntimeError(
+                "DuzkBrowser Manager đang mở nhưng Local API không phản hồi. "
+                "Hãy bật Local API trong app (hoặc đóng app) rồi thử lại."
+            )
+        return factory()
+
+    def _record_profile(self, profile_id: str, fields: dict[str, Any]) -> None:
+        """Save runtime metadata on a freshly loaded store; skipped while a GUI owns the data."""
+        if core.manager_instance_running(self.data_root):
+            return
+        store = self._profile_store_factory()
+        profile = store.get(profile_id)
+        if profile:
+            profile.update(fields)
+            store.save()
+
     def mode(self) -> str:
         return "gui_api" if self.gui_api_available() else "standalone"
 
@@ -1506,14 +1497,14 @@ class HybridBackend:
         if self.gui_api_available():
             body = {"profile_ids": [pid]} if pid else {}
             return self._api_request("POST", "/api/v2/profiles/scan-accounts", body=body, timeout=30.0)
-        store = self._profile_store_factory()
+        store = self._writable(self._profile_store_factory)
         stats = core.scan_all_profiles_accounts(store, profile_ids=[pid] if pid else None)
         return {"ok": True, "mode": "standalone", **stats}
 
     def create_profile(self, fields: dict[str, Any]) -> dict[str, Any]:
         if self.gui_api_available():
             return self._api_request("POST", "/api/v2/profiles", body=fields, timeout=10.0)
-        store = self._profile_store_factory()
+        store = self._writable(self._profile_store_factory)
         payload = dict(fields)
         account_vault.apply_account_fields(payload, payload, encrypt_fn=core.protect_secret)
         created = store.upsert(payload)
@@ -1523,7 +1514,7 @@ class HybridBackend:
         pid = self.resolve_profile_id(profile_ref)
         if self.gui_api_available():
             return self._api_request("PATCH", f"/api/v2/profiles/{urllib.parse.quote(pid)}", body=fields, timeout=10.0)
-        store = self._profile_store_factory()
+        store = self._writable(self._profile_store_factory)
         existing = store.get(pid)
         if not existing:
             raise KeyError(f"Profile '{pid}' not found")
@@ -1544,7 +1535,7 @@ class HybridBackend:
             if new_name and cloned.get("id"):
                 return self.update_profile(cloned["id"], {"name": new_name})
             return res
-        store = self._profile_store_factory()
+        store = self._writable(self._profile_store_factory)
         cloned = store.clone_config(pid)
         if new_name:
             cloned["name"] = new_name
@@ -1556,7 +1547,7 @@ class HybridBackend:
         if self.gui_api_available():
             q = "?permanent=1" if permanent else ""
             return self._api_request("DELETE", f"/api/v2/profiles/{urllib.parse.quote(pid)}{q}", timeout=15.0)
-        store = self._profile_store_factory()
+        store = self._writable(self._profile_store_factory)
         profile = store.get(pid)
         if not profile:
             raise KeyError(f"Profile '{pid}' not found")
@@ -1605,7 +1596,7 @@ class HybridBackend:
     def create_proxy(self, fields: dict[str, Any]) -> dict[str, Any]:
         if self.gui_api_available():
             return self._api_request("POST", "/api/v2/proxies", body=fields, timeout=8.0)
-        store = self._proxy_store_factory()
+        store = self._writable(self._proxy_store_factory)
         server = core.normalize_proxy_server(str(fields.get("proxy_server") or fields.get("server") or ""))
         if not server:
             raise ValueError("Thiếu proxy_server hợp lệ.")
@@ -1627,8 +1618,12 @@ class HybridBackend:
         if not item:
             raise KeyError(f"Proxy '{proxy_id}' not found")
         health = core.test_proxy(item)
-        item["health"] = health
-        store.save()
+        if not core.manager_instance_running(self.data_root):
+            store = self._proxy_store_factory()
+            current = store.get(proxy_id)
+            if current:
+                current["health"] = health
+                store.save()
         return {"ok": True, "mode": "standalone", "proxy_id": proxy_id, "health": health}
 
     def start_profile(
@@ -1669,8 +1664,7 @@ class HybridBackend:
             headless=headless,
             start_url=start_url,
         )
-        profile["last_opened_at"] = datetime.now().isoformat(timespec="seconds")
-        store.save()
+        self._record_profile(pid, {"last_opened_at": datetime.now().isoformat(timespec="seconds")})
         return {"mode": "standalone", **res}
 
     def stop_profile(self, profile_ref: str) -> dict[str, Any]:
@@ -1678,14 +1672,15 @@ class HybridBackend:
         if self.gui_api_available():
             return self._api_request("POST", f"/api/v1/profiles/{urllib.parse.quote(pid)}/stop", body={}, timeout=15.0)
         stopped = self.browser_manager.stop(pid)
-        store = self._profile_store_factory()
-        profile = store.get(pid)
+        profile = self._profile_store_factory().get(pid)
         if profile:
+            fields: dict[str, Any] = {}
             with suppress(Exception):
-                scanned = account_discovery.scan_profile_accounts(core.profile_folder(pid), profile=profile)
-                profile.update(scanned)
-            profile["last_closed_at"] = datetime.now().isoformat(timespec="seconds")
-            store.save()
+                fields.update(
+                    account_discovery.scan_profile_accounts(core.profile_folder(pid), profile=profile)
+                )
+            fields["last_closed_at"] = datetime.now().isoformat(timespec="seconds")
+            self._record_profile(pid, fields)
         return {"ok": True, "mode": "standalone", "profile_id": pid, "stopped": stopped}
 
     def _running_cdp_endpoint(self, profile_ref: str, *, auto_start: bool = False) -> tuple[str, int | None, str | None]:
@@ -2043,6 +2038,9 @@ class HybridBackend:
 
         _, port, ws = self._running_cdp_endpoint(pid, auto_start=False)
         cdp_ep = CdpPageController._endpoint_for(port, ws)
+        profile = self._profile_store_factory().get(pid) or {}
+        if not self._pin_blocked(profile):
+            variables = core.profile_workflow_variables(profile, variables)
         logs: list[str] = []
         with sync_playwright() as pw:
             browser = pw.chromium.connect_over_cdp(cdp_ep)
@@ -2115,7 +2113,11 @@ class HybridBackend:
 
     def sync_profile_platforms(self, *, profile_ref: str = "", overwrite_existing: bool = False) -> dict[str, Any]:
         pid = self.resolve_profile_id(profile_ref) if profile_ref else ""
-        store = self._profile_store_factory()
+        store = (
+            self._profile_store_factory()
+            if self.gui_api_available()
+            else self._writable(self._profile_store_factory)
+        )
         res = creator_ops.sync_platforms_from_detected_accounts(
             store,
             profile_ids=[pid] if pid else None,
@@ -2407,7 +2409,7 @@ class HybridBackend:
         if self.gui_api_available():
             with suppress(Exception):
                 return self._api_request("POST", "/api/v2/profiles/diversify-fingerprints", body=body, timeout=30.0)
-        store = self._profile_store_factory()
+        store = self._writable(self._profile_store_factory)
         return core.diversify_profiles(
             store,
             profile_ids=unique_targets or None,
