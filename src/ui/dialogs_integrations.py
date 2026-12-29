@@ -263,7 +263,7 @@ class LocalAPIDialog(tk.Toplevel):
         self.clipboard_append(self.token_var.get())
 
     def _rotate_token(self) -> None:
-        if not messagebox.askyesno("Tạo lại Token", "Token cũ sẽ ngừng hoạt động ngay. Tiếp tục?", parent=self):
+        if not messagebox.askyesno("Tạo lại Token", "Token cũ sẽ ngừng hoạt động ngay. Extension Clipper phải ghép đôi lại và cấu hình MCP dạng HTTP phải cài lại. Tiếp tục?", parent=self):
             return
         self.api_cfg = core.rotate_api_token()
         self.token_var.set(self.api_cfg["token"])
@@ -424,7 +424,7 @@ class LocalAPIDialog(tk.Toplevel):
         base_url = self.url_var.get().strip() or f"http://{api_server.DEFAULT_HOST}:{api_server.DEFAULT_PORT}"
         return {
             "hubUrl": base_url.rstrip("/"),
-            "extensionToken": self.token_var.get().strip(),
+            "extensionToken": api_server.clipper_token(self.token_var.get().strip()),
         }
 
     def _copy_pair_code(self) -> None:
@@ -805,7 +805,7 @@ class CloudSyncDialog(tk.Toplevel):
         )
         ttk.Entry(form, textvariable=self.bundle_name_var).grid(row=1, column=1, columnspan=2, sticky="ew", pady=6)
 
-        ttk.Label(form, text="Mật khẩu mã hóa E2E (≥ 6 ký tự):", style="Card.TLabel").grid(
+        ttk.Label(form, text="Mật khẩu mã hóa E2E (≥ 10 ký tự):", style="Card.TLabel").grid(
             row=2, column=0, sticky="w", padx=(0, 8), pady=6
         )
         ttk.Entry(form, textvariable=self.passphrase_var, show="•").grid(

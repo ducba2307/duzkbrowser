@@ -154,7 +154,7 @@ class TestPairingCodeStoreAndRoutes(unittest.TestCase):
             self.assertEqual(st_ok, 200)
             self.assertEqual(
                 pair_data,
-                {"ok": True, "hubUrl": base, "extensionToken": "hub-secret-token"},
+                {"ok": True, "hubUrl": base, "extensionToken": api_server.clipper_token("hub-secret-token")},
             )
 
             # Replay rejected with 401

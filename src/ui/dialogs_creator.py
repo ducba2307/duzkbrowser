@@ -1029,6 +1029,9 @@ class ContentAffiliateDialog(tk.Toplevel):
         pid = prof["id"]
         worker = self.workers.get(pid)
         if not (worker and worker.is_alive() and worker.debug_port):
+            if worker and worker.is_alive():
+                messagebox.showwarning("Cần mở lại hồ sơ", f"Hồ sơ “{prof.get('name')}” đang mở ở chế độ thường. Hãy đóng rồi mở lại bằng “Mở kèm tự động hóa”.", parent=self)
+                return
             if callable(self.open_profile_fn):
                 port = api_server.find_free_port()
                 started = self.open_profile_fn(prof, debug_port=port, via_api=True)
@@ -1344,6 +1347,10 @@ class ContentAffiliateDialog(tk.Toplevel):
         with self._worker_open_lock:
             worker = self.workers.get(pid)
             if not (worker and worker.is_alive() and (worker.debug_port or worker.ws_endpoint)):
+                if worker and worker.is_alive():
+                    raise RuntimeError(
+                        f"Hồ sơ “{profile.get('name')}” đang mở ở chế độ thường. Hãy đóng rồi mở lại bằng “Mở kèm tự động hóa”."
+                    )
                 if not callable(self.open_profile_fn):
                     raise RuntimeError(f"Hồ sơ '{profile.get('name') or pid}' chưa mở với debug_port.")
                 port = api_server.find_free_port()

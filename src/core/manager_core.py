@@ -2549,9 +2549,13 @@ def manager_instance_running(data_root: Path | None = None) -> bool:
     return False
 
 
+# Applies to new backups only; older ones with shorter passwords can still be restored.
+MIN_BACKUP_PASSWORD_LEN = 10
+
+
 def backup_profile(profile: dict, password: str) -> Path:
-    if len(password) < 6:
-        raise ValueError("Mật khẩu backup phải có ít nhất 6 ký tự.")
+    if len(password) < MIN_BACKUP_PASSWORD_LEN:
+        raise ValueError(f"Mật khẩu backup phải có ít nhất {MIN_BACKUP_PASSWORD_LEN} ký tự.")
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 

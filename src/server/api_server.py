@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import suppress
+import hashlib
 import hmac
 import inspect
 import ipaddress
@@ -317,6 +318,28 @@ def is_allowed_origin(origin: str | None) -> bool:
     return host in ("localhost", "127.0.0.1", "::1")
 
 
+# The only calls the Affiliate Clipper extension makes; its token opens nothing else.
+CLIPPER_ROUTES = frozenset(
+    {
+        ("GET", "/api/v2/health"),
+        ("GET", "/api/v2/affiliate/links"),
+        ("POST", "/api/v2/affiliate/clip"),
+    }
+)
+
+
+def clipper_token(auth_token: str | None) -> str:
+    """Limited token for the clipper extension.
+
+    Derived one-way from the main token: it cannot be turned back into the main token,
+    and rotating the main token revokes it.
+    """
+    if not auth_token:
+        return ""
+    digest = hmac.new(auth_token.encode("utf-8"), b"duzk-affiliate-clipper-v1", hashlib.sha256)
+    return f"clip_{digest.hexdigest()}"
+
+
 def is_loopback_host_header(host: str | None) -> bool:
     """Reject foreign Host names, which indicate DNS rebinding from a web page."""
     if not host:
@@ -465,17 +488,20 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:
         self._dispatch("DELETE")
 
-    def _is_authorized(self, api: LocalAPIServer) -> bool:
+    def _token_scope(self, api: LocalAPIServer) -> str | None:
+        """Return "full", "clipper", or None when the Bearer token is not valid."""
         expected = api.auth_token
         if not expected:
-            return True
+            return "full"
         auth_header = (self.headers.get("Authorization") or "").strip()
         if not auth_header.startswith("Bearer "):
-            return False
-        provided = auth_header[len("Bearer "):].strip()
-        if not provided:
-            return False
-        return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+            return None
+        provided = auth_header[len("Bearer "):].strip().encode("utf-8")
+        if hmac.compare_digest(provided, expected.encode("utf-8")):
+            return "full"
+        if hmac.compare_digest(provided, clipper_token(expected).encode("utf-8")):
+            return "clipper"
+        return None
 
     def _dispatch(self, method: str) -> None:
         self._body_consumed = False
@@ -492,13 +518,24 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
         api = self.server.api_server
 
         is_loopback_pair = path == "/api/v2/affiliate/pair" and method == "POST"
-        if not is_loopback_pair and not self._is_authorized(api):
-            self._send_json(
-                HTTPStatus.UNAUTHORIZED,
-                {"ok": False, "error": "Unauthorized: valid Bearer token required"},
-                extra_headers={"WWW-Authenticate": "Bearer"},
-            )
-            return
+        scope = self._token_scope(api)
+        if not is_loopback_pair:
+            error = "" if scope else "Unauthorized: valid Bearer token required"
+            if scope == "full" and api.auth_token and origin and _EXTENSION_ORIGIN_RE.fullmatch(origin.strip()):
+                error = "Extension đang giữ token toàn quyền cũ. Hãy ghép đôi lại bằng mã PIN 6 số."
+            if error:
+                self._send_json(
+                    HTTPStatus.UNAUTHORIZED,
+                    {"ok": False, "error": error},
+                    extra_headers={"WWW-Authenticate": "Bearer"},
+                )
+                return
+            if scope == "clipper" and (method, path) not in CLIPPER_ROUTES:
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "error": "Forbidden: this token only allows the Affiliate Clipper"},
+                )
+                return
 
         try:
             if path == "/api/v2/affiliate/pair":
@@ -529,7 +566,7 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
                     {
                         "ok": True,
                         "hubUrl": api.base_url,
-                        "extensionToken": api.auth_token or "",
+                        "extensionToken": clipper_token(api.auth_token),
                     },
                 )
                 return
@@ -605,7 +642,9 @@ class _APIRequestHandler(BaseHTTPRequestHandler):
                 if method != "GET":
                     self._method_not_allowed(method)
                     return
-                details = api.on_health_details() if api.on_health_details else {}
+                details = (api.on_health_details() if api.on_health_details else {}) or {}
+                if scope == "clipper":
+                    details = {k: v for k, v in details.items() if k == "active_profiles"}
                 self._send_json(HTTPStatus.OK, {"ok": True, "version": API_V2_VERSION, "v1_version": API_VERSION, **(details or {})})
                 return
 

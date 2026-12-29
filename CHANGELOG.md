@@ -2,6 +2,9 @@
 
 ## Chưa phát hành
 
+- **Bảo mật**: Extension Affiliate Clipper dùng token riêng, chỉ gọi được 3 chức năng của nó. **Phải ghép đôi lại một lần**; nên bấm "Tạo lại Token" để vô hiệu token toàn quyền đã phát trước đây.
+- **Bảo mật**: Mở hồ sơ bằng tay không còn mở cổng điều khiển CDP. Dùng "Mở kèm tự động hóa" (hoặc API/MCP) khi cần quy trình, cookie trực tiếp, quét sâu hay đồng bộ thao tác qua CDP.
+- **Bảo mật**: Mật khẩu backup và gói đồng bộ mới cần ít nhất 10 ký tự. File cũ có mật khẩu ngắn vẫn mở được.
 - **Sửa lỗi**: Backup `.cbm` giữ được mật khẩu tài khoản và 2FA khi khôi phục ở máy khác. Backup cũ không giải mã được sẽ báo cần nhập lại, không dùng chuỗi mã hóa làm mật khẩu.
 - **Sửa lỗi**: Đồng bộ E2E chuyển đúng mật khẩu proxy, thư viện nội dung và link affiliate; dữ liệu vừa nhận không còn bị lần lưu sau ghi đè.
 - **Sửa lỗi**: Hồ sơ có proxy dừng đúng khi người dùng đóng cửa sổ; `fill_2fa` chạy được ở mọi cách mở hồ sơ.

@@ -5132,6 +5132,12 @@ class RunningDialog(tk.Toplevel):
             )
 
 
+NO_CONTROL_PORT = (
+    "Hồ sơ đang mở ở chế độ thường (không có cổng điều khiển). "
+    "Hãy đóng rồi mở lại bằng “Mở kèm tự động hóa” hoặc qua API/MCP."
+)
+
+
 class BrowserWorker(threading.Thread):
     def __init__(self, profile: dict, proxy_item: dict, events: queue.Queue, debug_port: int | None = None):
         super().__init__(daemon=True, name=f"browser-{profile['id']}")
@@ -5145,6 +5151,11 @@ class BrowserWorker(threading.Thread):
         self.ready_event = threading.Event()
         self.stop_event = threading.Event()
         self.workflow_queue: queue.Queue = queue.Queue()
+
+    @property
+    def can_automate(self) -> bool:
+        """Workflows need a control port, or the Playwright session used for proxied profiles."""
+        return bool(self.debug_port or core.build_proxy(self.proxy_item))
 
     @staticmethod
     def _probe_ws_endpoint(port: int | None, timeout: float = 4.0) -> str | None:
@@ -5963,6 +5974,7 @@ class CloakManager(tk.Tk):
 
         _add_more("quick", "Hồ sơ nhanh", self._quick_add)
         _add_more("disposable", "Phiên 1 lần (Tự hủy)", self._open_disposable_session)
+        _add_more("open_automation", "Mở kèm tự động hóa (cổng CDP)", self._open_selected_for_automation)
         _add_more("open_tile", "Mở đã chọn & Xếp lưới", self._open_and_tile_selected)
         _add_more("import", "Nhập Excel / CSV", self._import_profiles)
         _add_more("export", "Xuất Excel / CSV", self._export_profiles)
@@ -6005,6 +6017,7 @@ class CloakManager(tk.Tk):
                 self._context_menu_indices[key] = int(idx)
 
         _add_ctx("open", "Mở trình duyệt", self._open_selected)
+        _add_ctx("open_automation", "Mở kèm tự động hóa (cổng CDP)", self._open_selected_for_automation)
         _add_ctx("open_tile", "Mở đã chọn & Xếp lưới", self._open_and_tile_selected)
         _add_ctx("close", "Đóng & lưu", self._close_selected)
         _add_ctx("workflow", "Quy trình", self._safe_workflow)
@@ -6438,6 +6451,7 @@ class CloakManager(tk.Tk):
         }
         action_states: dict[str, bool] = {
             "open": bool(profile_id and not running and self._can("profile.open")),
+            "open_automation": bool(profile_id and not running and self._can("profile.open")),
             "open_tile": bool(self.tree.selection() and self._can("profile.open")),
             "disposable": self._can("profile.open"),
             "close": bool(running and self._can("profile.open")),
@@ -6465,9 +6479,6 @@ class CloakManager(tk.Tk):
                 enabled = bool((running or any_selected_running) and self._can(permission))
             if key in {"edit", "clone", "pin", "backup", "protect", "delete"} and running:
                 enabled = False
-            if key in {"import_cookies", "export_cookies"} and running:
-                worker = self.workers.get(profile_id or "")
-                enabled = bool(worker and worker.debug_port and self._can(permission))
             action_states[key] = enabled
             if key in self.buttons:
                 self.buttons[key].configure(state="normal" if enabled else "disabled")
@@ -6496,6 +6507,11 @@ class CloakManager(tk.Tk):
         if not running_targets:
             messagebox.showinfo("Hồ sơ chưa mở", "Hãy mở ít nhất 1 hồ sơ trước khi chạy quy trình.", parent=self)
             return
+
+        for prof, worker in running_targets:
+            if not worker.can_automate:
+                self._offer_control_reopen(prof, worker)
+                return
 
         first_prof, first_worker = running_targets[0]
         title_name = first_prof.get("name", "")
@@ -6858,6 +6874,44 @@ class CloakManager(tk.Tk):
         if profile:
             self._open_profile(profile)
 
+    def _open_selected_for_automation(self) -> None:
+        if not self._require("profile.open"):
+            return
+        for profile_id in list(self.tree.selection()):
+            profile = self.store.get(profile_id)
+            if profile and profile_id not in self.workers:
+                self._open_profile(profile, automation=True)
+
+    def _offer_control_reopen(self, profile: dict, worker: BrowserWorker) -> None:
+        """Offer to reopen a normally opened profile with a control port."""
+        profile_id = profile["id"]
+        if not messagebox.askyesno(
+            "Cần mở lại hồ sơ",
+            f"“{profile.get('name', '')}” đang mở ở chế độ thường nên chức năng này chưa điều khiển được.\n\n"
+            "Đóng và mở lại kèm cổng tự động hóa? Các tab đang mở sẽ đóng lại; "
+            "hãy lưu nội dung đang nhập trước. Mở xong, bạn chạy lại chức năng này.",
+            parent=self,
+        ):
+            return
+        self.runtime_state[profile_id] = "Đang đóng"
+        worker.stop()
+        self._refresh(profile_id)
+
+        def _reopen(attempts_left: int = 60) -> None:
+            if self.closing or self._destroyed:
+                return
+            if profile_id in self.workers:
+                if attempts_left:
+                    self.after(500, _reopen, attempts_left - 1)
+                else:
+                    self.status_var.set("Hồ sơ chưa đóng xong, hãy mở lại bằng tay.")
+                return
+            current = self.store.get(profile_id)
+            if current:
+                self._open_profile(current, automation=True)
+
+        self.after(500, _reopen)
+
     def _open_profile(
         self,
         profile: dict,
@@ -6865,6 +6919,7 @@ class CloakManager(tk.Tk):
         recovery: bool = False,
         debug_port: int | None = None,
         via_api: bool = False,
+        automation: bool = False,
     ) -> bool:
         profile_id = profile.get("id", "")
         if not profile_id or profile_id in self.workers or not self._can("profile.open"):
@@ -6923,7 +6978,9 @@ class CloakManager(tk.Tk):
         ):
             return False
         proxy_item = self._profile_proxy(profile)
-        if debug_port is None:
+        # The control port has no password: any program on this PC could use it to take over
+        # the logged-in session, so it is opened only when automation needs it.
+        if debug_port is None and (automation or via_api):
             with suppress(Exception):
                 debug_port = api_server.find_free_port()
         worker = BrowserWorker(profile, proxy_item, self.events, debug_port=debug_port)
@@ -7030,7 +7087,7 @@ class CloakManager(tk.Tk):
                     return {
                         "ok": False,
                         "status_code": 409,
-                        "error": "Profile is already running from GUI without a debug_port",
+                        "error": NO_CONTROL_PORT,
                     }, None
                 return {
                     "ok": True,
@@ -7096,6 +7153,8 @@ class CloakManager(tk.Tk):
             worker = self.workers.get(profile_id)
             if not worker or not worker.is_alive():
                 return {"ok": False, "status_code": 409, "error": "Profile is not running"}
+            if not worker.can_automate:
+                return {"ok": False, "status_code": 409, "error": NO_CONTROL_PORT}
             raw_steps = payload.get("steps")
             if not isinstance(raw_steps, list) or not raw_steps:
                 return {"ok": False, "status_code": 400, "error": "Missing or empty 'steps' list"}
@@ -7116,7 +7175,7 @@ class CloakManager(tk.Tk):
             worker = self.workers.get(profile_id)
             if worker and worker.is_alive():
                 if not worker.debug_port:
-                    raise api_server.APIError("Running profile has no debug_port", 409)
+                    raise api_server.APIError(NO_CONTROL_PORT, 409)
                 return profile, worker.debug_port
             return profile, None
 
@@ -7138,7 +7197,7 @@ class CloakManager(tk.Tk):
             worker = self.workers.get(profile_id)
             if worker and worker.is_alive():
                 if not worker.debug_port:
-                    raise api_server.APIError("Running profile has no debug_port", 409)
+                    raise api_server.APIError(NO_CONTROL_PORT, 409)
                 return profile, worker.debug_port
             return profile, None
 
@@ -7372,6 +7431,8 @@ class CloakManager(tk.Tk):
             worker = self.workers.get(profile_id)
             if not worker or not worker.is_alive():
                 return {"ok": False, "status_code": 409, "error": "Profile is not running"}, None, [], None
+            if not worker.can_automate:
+                return {"ok": False, "status_code": 409, "error": NO_CONTROL_PORT}, None, [], None
             raw_steps = payload.get("steps")
             if not isinstance(raw_steps, list) or not raw_steps:
                 return {"ok": False, "status_code": 400, "error": "Missing or empty 'steps' list"}, None, [], None
@@ -7562,7 +7623,7 @@ class CloakManager(tk.Tk):
             if worker and worker.is_alive():
                 if worker.debug_port or worker.ws_endpoint:
                     return dict(profile), worker.debug_port, worker.ws_endpoint, True, None
-                return dict(profile), None, None, True, "Profile is already running from GUI without a debug_port"
+                return dict(profile), None, None, True, NO_CONTROL_PORT
             return dict(profile), None, None, False, None
 
         profile, port, ws, running, err = self._run_on_ui_thread(_inspect)
@@ -8700,7 +8761,7 @@ class CloakManager(tk.Tk):
             return
         password = simpledialog.askstring(
             "Mật khẩu backup",
-            "Đặt mật khẩu cho file backup (ít nhất 6 ký tự):",
+            f"Đặt mật khẩu cho file backup (ít nhất {core.MIN_BACKUP_PASSWORD_LEN} ký tự):",
             show="•",
             parent=self,
         )
@@ -8763,11 +8824,7 @@ class CloakManager(tk.Tk):
         running = bool(worker and worker.is_alive())
         live_port = worker.debug_port if running else None
         if running and not live_port:
-            messagebox.showwarning(
-                "Hồ sơ đang mở",
-                "Hồ sơ đang chạy không có debug_port. Hãy đóng hồ sơ hoặc mở bằng DuzkBrowser Manager trước khi quét sâu (CDP).",
-                parent=self,
-            )
+            self._offer_control_reopen(profile, worker)
             return
         proxy_item = self._profile_proxy(profile)
         proxy_server = str(proxy_item.get("proxy_server") or "").strip() or None
@@ -8844,11 +8901,7 @@ class CloakManager(tk.Tk):
         worker = self.workers.get(profile["id"])
         live_port = worker.debug_port if (worker and worker.is_alive()) else None
         if worker and worker.is_alive() and not live_port:
-            messagebox.showerror(
-                "Hồ sơ đang mở",
-                "Hãy đóng hồ sơ trước khi nhập cookie (hoặc mở với debug_port).",
-                parent=self,
-            )
+            self._offer_control_reopen(profile, worker)
             return
         file_path = filedialog.askopenfilename(
             title="Chọn file Cookie (JSON hoặc Netscape .txt)",
@@ -8884,11 +8937,7 @@ class CloakManager(tk.Tk):
         worker = self.workers.get(profile["id"])
         live_port = worker.debug_port if (worker and worker.is_alive()) else None
         if worker and worker.is_alive() and not live_port:
-            messagebox.showerror(
-                "Hồ sơ đang mở",
-                "Hãy đóng hồ sơ trước khi xuất cookie (hoặc mở với debug_port).",
-                parent=self,
-            )
+            self._offer_control_reopen(profile, worker)
             return
         safe_name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in profile.get("name", "profile"))
         save_path = filedialog.asksaveasfilename(
@@ -8926,7 +8975,7 @@ class CloakManager(tk.Tk):
     def _ask_backup_password(self) -> str | None:
         password = simpledialog.askstring(
             "Mật khẩu backup",
-            "Đặt mật khẩu dùng chung cho các file backup (ít nhất 6 ký tự):",
+            f"Đặt mật khẩu dùng chung cho các file backup (ít nhất {core.MIN_BACKUP_PASSWORD_LEN} ký tự):",
             show="•",
             parent=self,
         )
@@ -8941,10 +8990,10 @@ class CloakManager(tk.Tk):
         if password != confirm:
             messagebox.showerror("Mật khẩu không khớp", "Hai mật khẩu không giống nhau.", parent=self)
             return None
-        if len(password) < 6:
+        if len(password) < core.MIN_BACKUP_PASSWORD_LEN:
             messagebox.showerror(
                 "Mật khẩu quá ngắn",
-                "Mật khẩu backup phải có ít nhất 6 ký tự.",
+                f"Mật khẩu backup phải có ít nhất {core.MIN_BACKUP_PASSWORD_LEN} ký tự.",
                 parent=self,
             )
             return None
@@ -9838,8 +9887,8 @@ def run_backup_smoke_test() -> int:
             folder = core.profile_folder(profile["id"])
             folder.mkdir(parents=True)
             (folder / "cookie-test.txt").write_text("session", encoding="utf-8")
-            backup = core.backup_profile(profile, "abcdef")
-            batch = core.backup_profiles_batch([profile], "abcdef")
+            backup = core.backup_profile(profile, "abcdef-1234")
+            batch = core.backup_profiles_batch([profile], "abcdef-1234")
             assert batch["ok"] == 1 and batch["failed"] == 0
             records = core.backup_records(backup_root=core.BACKUP_ROOT)
             assert len(records) == 2
@@ -9850,7 +9899,7 @@ def run_backup_smoke_test() -> int:
             assert coverage[0]["status"] == "Đã sao lưu" and coverage[0]["count"] == 2
             store.remove(profile["id"])
             shutil.rmtree(folder)
-            restored = core.restore_profile_backup(backup, "abcdef", store)
+            restored = core.restore_profile_backup(backup, "abcdef-1234", store)
             assert restored["fingerprint_seed"] == profile["fingerprint_seed"]
             assert (core.profile_folder(restored["id"]) / "cookie-test.txt").read_text() == "session"
             backup.write_bytes(backup.read_bytes() + b"tampered")

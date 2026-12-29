@@ -1693,7 +1693,7 @@ class HybridBackend:
                 res = self.start_profile(pid)
                 return pid, res.get("debug_port"), res.get("ws_endpoint")
             if st.get("running"):
-                raise RuntimeError("Hồ sơ đang mở từ GUI không có debug_port. Hãy đóng và mở lại bằng start_profile.")
+                raise RuntimeError("Hồ sơ đang được người dùng mở ở chế độ thường (không có cổng điều khiển). Hãy nhờ họ đóng hồ sơ, rồi gọi start_profile.")
             raise RuntimeError(f"Hồ sơ '{pid}' chưa chạy. Hãy gọi start_profile trước (hoặc truyền auto_start=true).")
 
         port, ws = self.browser_manager.get_connection(pid)

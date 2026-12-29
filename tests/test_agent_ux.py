@@ -386,7 +386,9 @@ class TestLocalApiDialogAgentUx(unittest.TestCase):
                     dlg._copy_clipper_pairing_json()
                     clip_json = json.loads(self.root.clipboard_get())
                     self.assertTrue(clip_json["hubUrl"].startswith("http://127.0.0.1:"))
-                    self.assertEqual(clip_json["extensionToken"], dlg.token_var.get())
+                    self.assertEqual(
+                        clip_json["extensionToken"], dialogs_integrations.api_server.clipper_token(dlg.token_var.get())
+                    )
 
                     # 1-click install Antigravity stdio into temp file
                     ag_target = tmp_dir / "antigravity.json"

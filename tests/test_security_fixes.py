@@ -62,7 +62,9 @@ class TestLocalApiGuards(unittest.TestCase):
 
     def test_extension_origin_needs_a_token(self) -> None:
         origin = {"Origin": "chrome-extension://" + "a" * 32}
-        self.assertEqual(self._request(origin)[0], 200)
+        limited = f"Bearer {api_server.clipper_token('tok')}"
+        self.assertEqual(self._request({**origin, "Authorization": limited})[0], 403)  # known, but not for profiles
+        self.assertEqual(self._request(origin)[0], 401)  # the main token is not for extensions
         self.assertEqual(self._request({**origin, "Authorization": "Bearer wrong"})[0], 401)
 
 

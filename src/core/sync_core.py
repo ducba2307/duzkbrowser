@@ -18,6 +18,10 @@ SYNC_NONCE_LEN = 12
 DEFAULT_BUNDLE_NAME = "duzkbrowser-sync.cbmsync"
 
 
+# Applies to new bundles only; older bundles with shorter passphrases can still be opened.
+MIN_PASSPHRASE_LEN = 10
+
+
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".sync-", suffix=".tmp", dir=str(path.parent))
@@ -165,8 +169,8 @@ def export_e2e_sync_bundle(
     decrypt_fn: Callable[[str], str] | None = None,
 ) -> dict[str, Any]:
     """Export workspace configs & secrets into an AES-256-GCM E2E encrypted sync bundle."""
-    if not passphrase or len(passphrase) < 6:
-        raise ValueError("Mật khẩu đồng bộ E2E phải có ít nhất 6 ký tự.")
+    if not passphrase or len(passphrase) < MIN_PASSPHRASE_LEN:
+        raise ValueError(f"Mật khẩu đồng bộ E2E phải có ít nhất {MIN_PASSPHRASE_LEN} ký tự.")
 
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
