@@ -103,7 +103,7 @@ class ControlPortTests(unittest.TestCase):
             patch.object(app.core, "audit"),
             patch.object(app, "BrowserWorker") as worker,
         ):
-            self.assertTrue(app.CloakManager._open_profile(self.gui, self.profile, **kwargs))
+            self.assertTrue(app.DuzkManager._open_profile(self.gui, self.profile, **kwargs))
         return worker.call_args.kwargs["debug_port"]
 
     def test_opening_by_hand_exposes_no_control_port(self) -> None:
@@ -119,11 +119,11 @@ class ControlPortTests(unittest.TestCase):
         self.gui.workers[PID] = worker
         self.gui.closing = self.gui._destroyed = False
         with patch.object(app.messagebox, "askyesno", return_value=False):
-            app.CloakManager._offer_control_reopen(self.gui, self.profile, worker)
+            app.DuzkManager._offer_control_reopen(self.gui, self.profile, worker)
         worker.stop.assert_not_called()
 
         with patch.object(app.messagebox, "askyesno", return_value=True):
-            app.CloakManager._offer_control_reopen(self.gui, self.profile, worker)
+            app.DuzkManager._offer_control_reopen(self.gui, self.profile, worker)
         worker.stop.assert_called_once()
         callback = self.gui.after.call_args.args[1]
         callback()
@@ -142,7 +142,7 @@ class ControlPortTests(unittest.TestCase):
         worker.is_alive = lambda: True
         self.gui.workers[PID] = worker
         payload = {"steps": [{"action": "wait", "seconds": 1}]}
-        for method in (app.CloakManager._api_workflow, app.CloakManager._api_workflow_sync):
+        for method in (app.DuzkManager._api_workflow, app.DuzkManager._api_workflow_sync):
             result = method(self.gui, PID, payload)
             self.assertEqual(result.get("status_code"), 409)
             self.assertIn("tự động hóa", result["error"])

@@ -23,7 +23,7 @@ from synchronizer import (
     WindowInfo,
     WindowSynchronizer,
     denormalize_point,
-    enumerate_cloakbrowser_windows,
+    enumerate_duzkbrowser_windows,
     make_key_lparam,
     make_lparam,
     make_wheel_wparam,
@@ -56,7 +56,7 @@ class FakeUser32:
         self,
         hwnd: int,
         pid: int = 1000,
-        title: str = "CloakBrowser",
+        title: str = "DuzkBrowser",
         rect: tuple[int, int, int, int] = (0, 0, 1000, 800),
         client_size: tuple[int, int] = (1000, 760),
         visible: bool = True,
@@ -219,24 +219,24 @@ class TestCoordinateHelpers(unittest.TestCase):
 class TestEnumerateWindows(unittest.TestCase):
     def setUp(self) -> None:
         self.fake_u32 = FakeUser32()
-        self.fake_u32.add_window(101, pid=11, title="Profile 1 - CloakBrowser", rect=(0, 0, 800, 600))
-        self.fake_u32.add_window(102, pid=12, title="Profile 2 - CloakBrowser", rect=(800, 0, 1600, 600))
+        self.fake_u32.add_window(101, pid=11, title="Profile 1 - DuzkBrowser", rect=(0, 0, 800, 600))
+        self.fake_u32.add_window(102, pid=12, title="Profile 2 - DuzkBrowser", rect=(800, 0, 1600, 600))
         self.fake_u32.add_window(103, pid=13, title="Hidden Profile", rect=(0, 0, 800, 600), visible=False)
         self.fake_u32.add_window(104, pid=14, title="Regular Chrome", rect=(0, 0, 800, 600))
         self.fake_u32.add_window(105, pid=15, title="Notepad", rect=(0, 0, 500, 500))
 
-    def test_enumerate_filters_cloakbrowser_cache_chrome(self) -> None:
+    def test_enumerate_filters_duzkbrowser_cache_chrome(self) -> None:
         pid_paths = {
-            11: r"D:\VIBECODE\CloakBrowserData\cache\134.0.0\chrome.exe",
-            12: r"d:\vibecode\CloakBrowserData\cache\134.0.0\chrome.exe",
-            13: r"D:\VIBECODE\CloakBrowserData\cache\134.0.0\chrome.exe",
+            11: r"D:\VIBECODE\DuzkBrowserData\cache\134.0.0\chrome.exe",
+            12: r"d:\vibecode\DuzkBrowserData\cache\134.0.0\chrome.exe",
+            13: r"D:\VIBECODE\DuzkBrowserData\cache\134.0.0\chrome.exe",
             14: r"C:\Program Files\Google\Chrome\Application\chrome.exe",
             15: r"C:\Windows\System32\notepad.exe",
         }
         with patch.object(synchronizer, "user32", self.fake_u32), patch.object(
             synchronizer, "_get_process_image_path", side_effect=lambda p: pid_paths.get(p, "")
         ):
-            wins = enumerate_cloakbrowser_windows()
+            wins = enumerate_duzkbrowser_windows()
 
         self.assertEqual([w.hwnd for w in wins], [101, 102])
         self.assertIsInstance(wins[0], WindowInfo)
@@ -245,10 +245,10 @@ class TestEnumerateWindows(unittest.TestCase):
 
     def test_enumerate_by_pids_and_hwnds(self) -> None:
         with patch.object(synchronizer, "user32", self.fake_u32):
-            by_pid = enumerate_cloakbrowser_windows(pids=[14])
+            by_pid = enumerate_duzkbrowser_windows(pids=[14])
             self.assertEqual([w.hwnd for w in by_pid], [104])
 
-            by_hwnd = enumerate_cloakbrowser_windows(hwnds=[101, 103, 105])
+            by_hwnd = enumerate_duzkbrowser_windows(hwnds=[101, 103, 105])
             # 103 is invisible, so only 101 and 105 match
             self.assertEqual([w.hwnd for w in by_hwnd], [101, 105])
 

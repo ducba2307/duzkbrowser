@@ -14,7 +14,7 @@ import api_server
 import duzk_mcp_server as mcp
 import duzk_engine
 from duzk_engine.engines import (
-    CloakLegacy146Adapter,
+    Legacy146Adapter,
     FingerprintChromiumAdapter,
     STORAGE_QUOTA_BUCKETS,
 )
@@ -119,7 +119,7 @@ class TestFingerprintDiversification(unittest.TestCase):
             fonts_dir.mkdir()
             (fonts_dir / "sample.ttf").write_bytes(b"0")
 
-            legacy = CloakLegacy146Adapter()
+            legacy = Legacy146Adapter()
             prof = {
                 "persona": "linux",
                 "device_mode": "desktop",

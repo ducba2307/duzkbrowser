@@ -169,7 +169,6 @@ def _get_process_image_path(pid: int) -> str:
 _DEFAULT_CACHE_MARKERS: tuple[str, ...] = (
     "DuzkBrowser/engines",
     "DuzkBrowserData/cache",
-    "CloakBrowserData/cache",
 )
 
 
@@ -623,8 +622,8 @@ class _CdpSessionPool:
         return False
 
 
-def _is_cloakbrowser_exe(exe_path: str, path_marker: str | None = None) -> bool:
-    """Check whether *exe_path* points to chrome.exe inside DuzkBrowser/CloakBrowser cache."""
+def _is_duzkbrowser_exe(exe_path: str, path_marker: str | None = None) -> bool:
+    """Check whether *exe_path* points to chrome.exe inside a DuzkBrowser engine folder."""
     if not exe_path:
         return False
     norm_exe = os.path.normcase(os.path.normpath(exe_path))
@@ -676,12 +675,12 @@ def _get_window_title(hwnd: int) -> str:
         return ""
 
 
-def enumerate_cloakbrowser_windows(
+def enumerate_duzkbrowser_windows(
     pids: Iterable[int] | None = None,
     hwnds: Iterable[int] | None = None,
     path_marker: str | None = None,
 ) -> list[WindowInfo]:
-    """Enumerate visible top-level DuzkBrowser / CloakBrowser windows."""
+    """Enumerate visible top-level DuzkBrowser windows."""
     if not user32:
         return []
 
@@ -711,7 +710,7 @@ def enumerate_cloakbrowser_windows(
             if hwnd_filter is None and pid_filter is None:
                 matched = pid_cache.get(pid_int)
                 if matched is None:
-                    matched = _is_cloakbrowser_exe(_get_process_image_path(pid_int), path_marker)
+                    matched = _is_duzkbrowser_exe(_get_process_image_path(pid_int), path_marker)
                     pid_cache[pid_int] = matched
                 if not matched:
                     return True

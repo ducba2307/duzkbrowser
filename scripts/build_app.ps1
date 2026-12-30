@@ -15,7 +15,6 @@ Set-Location $Root
 if (-not $PythonExe) {
     $candidates = @(
         (Join-Path $Root ".venv\Scripts\python.exe"),
-        (Join-Path $Root "archive\cloakbrowser-upstream\.venv\Scripts\python.exe"),
         "python"
     )
     foreach ($cand in $candidates) {

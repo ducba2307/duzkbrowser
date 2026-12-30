@@ -1,8 +1,10 @@
 # DuzkBrowser (`duzkbrowser`) v7.0 — Validated Architecture & Implementation Design
 
+> **Ghi chú tên gọi**: app này trước đây tên `CloakBrowserApp`. Chữ `CloakBrowser` còn lại trong tài liệu chỉ sản phẩm/mã nguồn của CloakHQ, không phải tên app.
+
 > **Date**: 2026-12-25  
 > **Baseline**: `CloakBrowserApp v6.2.0` (`git commit 933c430`)  
-> **Reference Research**: [research-deep-system-roadmap.md](file:///d:/VIBECODE/CloakBrowserApp/docs/research-deep-system-roadmap.md), [deep-re-cloakbrowser-algorithms.md](file:///d:/VIBECODE/CloakBrowserApp/docs/deep-re-cloakbrowser-algorithms.md)
+> **Reference Research**: [roadmap-deep-system.md](file:///d:/VIBECODE/DuzkBrowser/docs/roadmap-deep-system.md), [research-antidetect-algorithms.md](file:///d:/VIBECODE/DuzkBrowser/docs/research-antidetect-algorithms.md)
 
 ---
 
@@ -11,7 +13,7 @@
 - **Goal**: Transform `CloakBrowserApp` into an independent standalone desktop app branded **DuzkBrowser** (`duzkbrowser`, `v7.0`) with **zero runtime dependency** on the `cloakbrowser` SDK, license keys, or `cloakbrowser.dev`.
 - **Target User**: Single-operator Windows 64-bit desktop workspace managing 32+ social/content/affiliate profiles (Facebook, TikTok, YouTube) and AI-Agent control via Antigravity MCP + Local REST API (`127.0.0.1:19995`).
 - **Engine Strategy**: Build internal package `duzk_engine/` with an `EngineAdapter` registry supporting:
-  1. `CloakLegacy146Adapter` (default offline keyless `chromium-146.0.7680.177.5` already on disk, preserving all 32 profiles),
+  1. `Legacy146Adapter` (default offline keyless `chromium-146.0.7680.177.5` already on disk, preserving all 32 profiles),
   2. `FingerprintChromiumAdapter` (open-source `adryfish/fingerprint-chromium` on GitHub Releases, SHA-256 verified, keyless), and
   3. Clean slot interface for future `CamoufoxAdapter` (YAGNI: deferred to Wave 2/3).
 - **Compatibility**: Keep `data/` 32 profiles untouched (`Cookies`, `Local Storage`, `IndexedDB`, `History`, `Login Data`, `Preferences`, `.cloakbrowser-seed` fallback), preserve MCP `"cloakbrowser"` server key alongside `duzkbrowser` branding so Antigravity continues working seamlessly.
@@ -26,7 +28,7 @@
 - **Scale**: Single-PC Windows 64-bit managing ~32–200 profiles (`profiles.json` atomic writes, DPAPI secrets, `activity.jsonl`).
 - **Security & Privacy**: Loopback-only (`127.0.0.1`) CDP & REST API; zero calls to `cloakbrowser.dev` or `http://ip-api.com`; CGNAT-safe `ipaddress.is_global` filtering; DPAPI secrets intact; MIT license attribution retained for adapted `CloakBrowser` MIT utilities (`geoip`, `humanize`).
 - **Reliability**: Universal `ProfileLock` across GUI, MCP, Cookie, and Warmup paths; SHA-256 staged downloads (`.partial-<uuid>`) with automatic fallback to `chromium-146.0.7680.177.5`.
-- **Ownership**: Standalone PyInstaller `.exe` built without `cloakbrowser` SDK (`CloakBrowserManager.spec` updated), verified with full `unittest` regression suite + live smoke tests.
+- **Ownership**: Standalone PyInstaller `.exe` built without `cloakbrowser` SDK (`DuzkBrowserManager.spec` updated), verified with full `unittest` regression suite + live smoke tests.
 
 ---
 
@@ -46,22 +48,22 @@
 ## 4. Final Design
 
 ### 4.1 `duzk_engine/` Architecture
-- `duzk_engine/engines.py`: `EngineAdapter` interface, `CloakLegacy146Adapter`, `FingerprintChromiumAdapter`, `CamoufoxSlotAdapter`, unified `resolve_browser_binary()`, SHA-256 staged downloader to `DuzkBrowserData/cache` / `CloakBrowserData/cache`.
+- `duzk_engine/engines.py`: `EngineAdapter` interface, `Legacy146Adapter`, `FingerprintChromiumAdapter`, `CamoufoxSlotAdapter`, unified `resolve_browser_binary()`, SHA-256 staged downloader to `DuzkBrowserData/cache`.
 - `duzk_engine/geoip.py`: Uses `.venv`'s `geoip2` + `maxminddb` + `data/geoip/GeoLite2-City.mmdb`, HTTPS egress lookup (`api.ipify.org`, `checkip.amazonaws.com`, `ifconfig.me/ip`), `ipaddress.is_global` validation.
 - `duzk_engine/human/`: MIT-licensed behavioral engine (Fitts/Minimum-Jerk mouse, Aalto 136M keyboard timing, whole-notch scroller, `Page.createIsolatedWorld` + `"grantUniveralAccess": True` driver with `Playwright` `InjectedScript`), completely decoupled from `cloakbrowser.license`.
 - `duzk_engine/launcher.py`: Single entry point exposing `launch_persistent_context()`, `humanize_browser()`, `build_args()`, `build_proxy_config()` (last-`@` password escaping), atomic seed resolution (`.duzkbrowser-seed` with `.cloakbrowser-seed` fallback), and thread-local `time.sleep` event-loop pumping.
 
 ### 4.2 Unified Launch, P0 Security & Fingerprint Fixes
 - Always pass `--remote-debugging-address=127.0.0.1` alongside `--remote-debugging-port` and normalize `ws_endpoint` to `127.0.0.1:<port>`.
-- Enforce `core.ProfileLock` in `cloak_mcp_server.py:StandaloneBrowserManager`.
+- Enforce `core.ProfileLock` in `duzk_mcp_server.py:StandaloneBrowserManager`.
 - Run GeoIP + `--fingerprint-webrtc-ip=<exit_ip>` on **both** authenticated and unauthenticated proxies (and SOCKS5) in GUI & MCP.
 - Replace `http://ip-api.com` in `manager_core.py:test_proxy()` with HTTPS check + `ipaddress.is_global` filter.
 - `secure_browser_args()` + `fingerprint_pool.py`: deterministic `storage-quota` from `fingerprint_seed` (`10000/20000/50000/100000`); emit `--fingerprint-noise=false` when `fp_noise=False`; omit `v148+`-only Pro flags on legacy `146`; enable `--fingerprint-taskbar-height` (`40`/`48`) and optional `--fingerprint-fonts-dir`; auto-align `fp_brand_version` Chrome major version to active engine binary; strip `-pro` & `fingerprint-chromium-` prefixes cleanly.
 - Fix `creator_ops.py`: avoid `wait_for_timeout` CDP tell & ensure `execute_seeding_task_cdp` closes temporary pages safely.
 
 ### 4.3 `DuzkBrowser` Branding, Packaging & `affiliate-clipper`
-- Rebrand GUI strings, `build_api_schema()`, `mcp_config` metadata to `DuzkBrowser Manager 7.0` (`duzkbrowser`), removing `"Nhập License Key"` and replacing it with Engine Manager (Keyless); update `CloakBrowserManager.spec` & `run_app.bat`.
-- Fix `synchronizer.py` cache path detection dynamically across `DuzkBrowserData/cache` and `CloakBrowserData/cache`.
+- Rebrand GUI strings, `build_api_schema()`, `mcp_config` metadata to `DuzkBrowser Manager 7.0` (`duzkbrowser`), removing `"Nhập License Key"` and replacing it with Engine Manager (Keyless); update `DuzkBrowserManager.spec` & `run_app.bat`.
+- Fix `synchronizer.py` cache path detection dynamically for DuzkBrowser engine folders.
 - Refactor `extensions/affiliate-clipper`: remove `clipboardRead`, `page_hook.js` (`world: "MAIN"`), silent background `chrome.tabs.create({ active: false })`, unauthenticated handshake, and unsafe `innerHTML`; add explicit Bearer Token setting connecting to new `POST /api/v2/affiliate/clip` in `api_server.py`.
 
 ### 4.4 Error Handling & Testing

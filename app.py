@@ -4562,7 +4562,7 @@ class SynchronizerDialog(tk.Toplevel):
             self.sync.set_debug_ports(self._hwnd_to_port)
 
     def _refresh_windows(self) -> None:
-        self.windows = synchronizer.enumerate_cloakbrowser_windows()
+        self.windows = synchronizer.enumerate_duzkbrowser_windows()
         self._sync_debug_ports()
         self._label_to_hwnd.clear()
         labels: list[str] = []
@@ -5552,7 +5552,7 @@ class BrowserWorker(threading.Thread):
 from dialogs_integrations import CloudSyncDialog
 
 
-class CloakManager(tk.Tk):
+class DuzkManager(tk.Tk):
     def __init__(
         self,
         current_user: dict,
@@ -8206,7 +8206,7 @@ class CloakManager(tk.Tk):
         self,
         windows: list[synchronizer.WindowInfo] | None = None,
     ) -> dict[int, int]:
-        win_list = windows if windows is not None else synchronizer.enumerate_cloakbrowser_windows()
+        win_list = windows if windows is not None else synchronizer.enumerate_duzkbrowser_windows()
         alive_workers = [w for w in self.workers.values() if w.is_alive() and w.debug_port]
         if not win_list or not alive_workers:
             return {}
@@ -8681,7 +8681,7 @@ class CloakManager(tk.Tk):
         )
 
     def _tile_running_windows(self) -> dict:
-        result = core.tile_cloak_windows(max_windows=20)
+        result = core.tile_browser_windows(max_windows=20)
         if result.get("error"):
             core.audit("windows.tile", detail=result["error"], status="warning")
         else:
@@ -10719,7 +10719,7 @@ def run_bulk_ui_smoke_test() -> int:
     ui_theme.enable_dpi_awareness()
     user = personal_user()
     core.set_audit_actor(user["username"])
-    app = CloakManager(user, personal_mode=True, enable_recovery=False, theme_manager=_create_theme_manager())
+    app = DuzkManager(user, personal_mode=True, enable_recovery=False, theme_manager=_create_theme_manager())
     valid_rows = [
         {
             "row": 2,
@@ -10779,7 +10779,7 @@ def run_proxy_ui_smoke_test() -> int:
             )
         user = personal_user()
         core.set_audit_actor(user["username"])
-        app = CloakManager(user, personal_mode=True, enable_recovery=False)
+        app = DuzkManager(user, personal_mode=True, enable_recovery=False)
         app.after(300, lambda: ProxyManagerDialog(app, proxy_store))
         app.after(30000, app.destroy)
         app.mainloop()
@@ -10790,7 +10790,7 @@ def run_bulk_organizer_ui_smoke_test() -> int:
     ui_theme.enable_dpi_awareness()
     user = personal_user()
     core.set_audit_actor(user["username"])
-    app = CloakManager(user, personal_mode=True, enable_recovery=False)
+    app = DuzkManager(user, personal_mode=True, enable_recovery=False)
     profiles = [
         {
             "id": f"demo-{index}",
@@ -10817,7 +10817,7 @@ def run_preflight_ui_smoke_test() -> int:
     ui_theme.enable_dpi_awareness()
     user = personal_user()
     core.set_audit_actor(user["username"])
-    app = CloakManager(user, personal_mode=True, enable_recovery=False)
+    app = DuzkManager(user, personal_mode=True, enable_recovery=False)
     profiles = [
         {
             **core.default_profile(),
@@ -10874,7 +10874,7 @@ def run_session_recovery_ui_smoke_test() -> int:
     ui_theme.enable_dpi_awareness()
     user = personal_user()
     core.set_audit_actor(user["username"])
-    app = CloakManager(user, personal_mode=True, enable_recovery=False)
+    app = DuzkManager(user, personal_mode=True, enable_recovery=False)
     profiles = [
         {
             **core.default_profile(),
@@ -10909,7 +10909,7 @@ def run_update_center_ui_smoke_test() -> int:
     ui_theme.enable_dpi_awareness()
     user = personal_user()
     core.set_audit_actor(user["username"])
-    app = CloakManager(user, personal_mode=True, enable_recovery=False)
+    app = DuzkManager(user, personal_mode=True, enable_recovery=False)
     info = {
         "version": "146.0.7680.177.5",
         "tier": "free",
@@ -10941,7 +10941,7 @@ def run_data_health_ui_smoke_test() -> int:
     ui_theme.enable_dpi_awareness()
     user = personal_user()
     core.set_audit_actor(user["username"])
-    app = CloakManager(user, personal_mode=True, enable_recovery=False)
+    app = DuzkManager(user, personal_mode=True, enable_recovery=False)
     report = {
         "status": "warning",
         "profiles": 12,
@@ -10981,7 +10981,7 @@ def run_backup_center_ui_smoke_test() -> int:
     ui_theme.enable_dpi_awareness()
     user = personal_user()
     core.set_audit_actor(user["username"])
-    app = CloakManager(user, personal_mode=True, enable_recovery=False)
+    app = DuzkManager(user, personal_mode=True, enable_recovery=False)
     profiles = [
         {
             **core.default_profile(),
@@ -11028,7 +11028,7 @@ def run_reliability_ui_smoke_test() -> int:
     ui_theme.enable_dpi_awareness()
     user = personal_user()
     core.set_audit_actor(user["username"])
-    app = CloakManager(user, personal_mode=True, enable_recovery=False)
+    app = DuzkManager(user, personal_mode=True, enable_recovery=False)
     report = {
         "status": "warning",
         "ready": 4,
@@ -11061,7 +11061,7 @@ def run_reliability_ui_smoke_test() -> int:
 
 
 def run_v6_smoke_test() -> int:
-    with tempfile.TemporaryDirectory(prefix="cloak-v6-") as temp_dir:
+    with tempfile.TemporaryDirectory(prefix="duzk-v6-") as temp_dir:
         temp = Path(temp_dir)
         template = temp / "template.xlsx"
         core.create_profile_template_xlsx(template)
@@ -11100,7 +11100,7 @@ def run_interactive_app(*, team_mode: bool, ui_smoke: bool) -> int:
     if not team_mode:
         user = personal_user()
         core.set_audit_actor(user["username"])
-        app = CloakManager(
+        app = DuzkManager(
             user,
             personal_mode=True,
             enable_recovery=not ui_smoke,
@@ -11114,7 +11114,7 @@ def run_interactive_app(*, team_mode: bool, ui_smoke: bool) -> int:
     user, team_store = get_internal_user(ui_smoke=ui_smoke, theme_manager=theme_manager)
     while user:
         core.set_audit_actor(user["username"])
-        app = CloakManager(
+        app = DuzkManager(
             user,
             team_store,
             enable_recovery=not ui_smoke,

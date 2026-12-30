@@ -1,4 +1,6 @@
-# Deep System Research & Next-Gen Roadmap — CloakBrowserApp (v6.2.0 → v7.0)
+# Deep System Research & Next-Gen Roadmap — DuzkBrowser (v6.2.0 → v7.0)
+
+> **Ghi chú tên gọi**: app này trước đây tên `CloakBrowserApp`. Chữ `CloakBrowser` còn lại trong tài liệu chỉ sản phẩm/mã nguồn của CloakHQ, không phải tên app.
 
 > **Date**: 2026-12-24  
 > **Scope**: Primary-source research & shipped-artifact analysis covering upstream `CloakHQ/CloakBrowser`, local `chrome.dll` (`146.0.7680.177.5`), REA static JS analysis of unassigned MV3 extensions, 7 local sibling repos in `D:\VIBECODE`, competitive antidetect platforms (`AdsPower`, `Dolphin{anty}`, `GoLogin`, `Multilogin`, `Camoufox`, `Patchright`, `Browser-Use`, `Stagehand`), Playwright/CDP stealth, and MCP 2025–2026 specifications.  
@@ -8,10 +10,10 @@
 
 ## 1. Executive Summary — Top 5 Highest-Impact Discoveries
 
-1. **Critical Runtime / Version Skew (VERIFIED)**: `cloakbrowser` imports as **`0.7.3`** (`D:\VIBECODE\CloakBrowser\cloakbrowser\__init__.py`), while `.venv` `dist-info` metadata is stale at **`0.5.11`**. `stealth_dom.py` was **removed** in `0.6.0`, `binary_info()` no longer returns `tier` or sees the legacy `chromium-146.0.7680.177.5` cache (`installed: False`), and **no license key** exists (`CLOAKBROWSER_LICENSE_KEY=False`, `~/.cloakbrowser/license.key=False`). Meanwhile upstream `CloakHQ/CloakBrowser` has reached **Chromium `159.0.8154.58.1` (`v0.8.1`)**.
+1. **Critical Runtime / Version Skew (VERIFIED)**: `cloakbrowser` imports as **`0.7.3`** (`D:\VIBECODE\DuzkBrowser\archive\cloakbrowser-upstream\cloakbrowser\__init__.py`), while `.venv` `dist-info` metadata is stale at **`0.5.11`**. `stealth_dom.py` was **removed** in `0.6.0`, `binary_info()` no longer returns `tier` or sees the legacy `chromium-146.0.7680.177.5` cache (`installed: False`), and **no license key** exists (`CLOAKBROWSER_LICENSE_KEY=False`, `~/.cloakbrowser/license.key=False`). Meanwhile upstream `CloakHQ/CloakBrowser` has reached **Chromium `159.0.8154.58.1` (`v0.8.1`)**.
 2. **Shipped `chrome.dll` (`281.3 MB`) Flag Audit (VERIFIED)**: Binary string scan found **19 `--fingerprint-*` flags** compiled inside our local `146.0.7680.177.5\chrome.dll`. Two valuable flags (**`--fingerprint-fonts-dir`**, **`--fingerprint-taskbar-height`**) are **unused** in `manager_core.py`, while `--fingerprint-storage-quota=5000` is **hardcoded identically across all 32 profiles**, and bare `--fingerprint-noise` conflicts with `0.7.3` docs (noise is ON by default; opt-out is `--fingerprint-noise=false`).
-3. **Live Security & Anti-Detect Gaps in `CloakBrowserApp` (VERIFIED)**:
-   - Missing **`--remote-debugging-address=127.0.0.1`** in `app.py:_run_standalone` and `cloak_mcp_server.py:StandaloneBrowserManager`.
+3. **Live Security & Anti-Detect Gaps in `DuzkBrowser` (VERIFIED)**:
+   - Missing **`--remote-debugging-address=127.0.0.1`** in `app.py:_run_standalone` and `duzk_mcp_server.py:StandaloneBrowserManager`.
    - Missing **`ProfileLock`** in `StandaloneBrowserManager` (risk of concurrent GUI + MCP DB corruption).
    - Unauthenticated proxy launches in `StandaloneBrowserManager` bypass `geoip=True` & WebRTC exit-IP spoofing.
    - `manager_core.py:test_proxy` sends plaintext `http://ip-api.com` requests.
@@ -25,11 +27,11 @@
 
 | ID | Area | Finding / Claim | Status | Primary Source / Evidence Locator |
 |---|---|---|---|---|
-| C1 | Engine | Local Python imports `cloakbrowser 0.7.3` (editable) while `importlib.metadata` reports `0.5.11`; `binary_info()` returns `installed: False` & no `tier` key; no `CLOAKBROWSER_LICENSE_KEY` or `license.key`; `stealth_dom.py` absent. | **Observed** | Direct verification in `.venv`: `D:\VIBECODE\CloakBrowser\cloakbrowser\__init__.py`, `binary_info()`, `CHANGELOG.md` |
+| C1 | Engine | Local Python imports `cloakbrowser 0.7.3` (editable) while `importlib.metadata` reports `0.5.11`; `binary_info()` returns `installed: False` & no `tier` key; no `CLOAKBROWSER_LICENSE_KEY` or `license.key`; `stealth_dom.py` absent. | **Observed** | Direct verification in `.venv`: `D:\VIBECODE\DuzkBrowser\archive\cloakbrowser-upstream\cloakbrowser\__init__.py`, `binary_info()`, `CHANGELOG.md` |
 | C2 | Engine | Upstream `CloakHQ/CloakBrowser` upgraded to **Chromium `159.0.8154.58.1` (`v0.8.1`)**, adding `--fingerprint-network=<rtt>,<downlink>,<effectiveType>`, `--fingerprint-battery=...`, native SOCKS5 transparent proxy, headless desktop scrollbars, realistic media device names. | **Reported** | https://github.com/CloakHQ/CloakBrowser releases (`search_web`) |
-| C3 | Binary (`chrome.dll`) | `D:\VIBECODE\CloakBrowserData\cache\chromium-146.0.7680.177.5\chrome.dll` (`281.3 MB`) contains 19 `--fingerprint-*` flags including `--fingerprint-fonts-dir`, `--fingerprint-taskbar-height`, `--fingerprint-storage-quota`, `--fingerprint-brand`, `--fingerprint-brand-version`, `--fingerprint-gpu-renderer`, `--fingerprint-location`. | **Observed** | Direct PE binary regex scan (`task-1284`) |
+| C3 | Binary (`chrome.dll`) | `D:\VIBECODE\DuzkBrowser\engines\chromium-146.0.7680.177.5\chrome.dll` (`281.3 MB`) contains 19 `--fingerprint-*` flags including `--fingerprint-fonts-dir`, `--fingerprint-taskbar-height`, `--fingerprint-storage-quota`, `--fingerprint-brand`, `--fingerprint-brand-version`, `--fingerprint-gpu-renderer`, `--fingerprint-location`. | **Observed** | Direct PE binary regex scan (`task-1284`) |
 | C4 | Security (`manager_core.py`) | `secure_browser_args()` (`537-600`) hardcodes `--fingerprint-storage-quota=5000`, emits bare `--fingerprint-noise`, omits `--fingerprint-fonts-dir`/`--fingerprint-taskbar-height`/`--license-route`/`--fingerprint-transparent-proxy-dns`/`--fingerprint-max-touch-points`/`--fingerprint-search-engine`/`--fingerprint-sapi-voices=false`; `resolve_browser_binary()` (`2527`) does not strip `-pro` suffix. | **Observed** | `manager_core.py:537-600, 2510-2545, 2581-2622` |
-| C5 | Security (CDP & Lock) | `app.py:_run_standalone` (`4134`) and `cloak_mcp_server.py:StandaloneBrowserManager` (`206, 279`) omit `--remote-debugging-address=127.0.0.1`; `StandaloneBrowserManager` omits `ProfileLock`; unauth proxy launches skip `geoip`/WebRTC IP spoofing. | **Observed** | Subagent audit (`app.py:4108-4320`, `cloak_mcp_server.py:153-325`) |
+| C5 | Security (CDP & Lock) | `app.py:_run_standalone` (`4134`) and `duzk_mcp_server.py:StandaloneBrowserManager` (`206, 279`) omit `--remote-debugging-address=127.0.0.1`; `StandaloneBrowserManager` omits `ProfileLock`; unauth proxy launches skip `geoip`/WebRTC IP spoofing. | **Observed** | Subagent audit (`app.py:4108-4320`, `duzk_mcp_server.py:153-325`) |
 | C6 | Extensions (REA) | `affiliate-clipper` (`sha256: ad538f00...b710`, 8 files, 6 JS, 84.7 KB, 12 modules, 2 findings) talks to `http://127.0.0.1:8000` (not `19995`), uses `world: "MAIN"` `fetch`/`XHR` hooks + `postMessage(..., "*")`, silent hidden tabs, unauthenticated handshake, and `clipboardRead`. | **Observed** | REA `ev_5d8a55877eee6c42df5ef6bc6c06f9579fc284d152540aba7ec049d18168d3bd`, `ev_7509ff13f3c6eb1e812768403ee90d83a61b6de76615fd0a9d773c1e2776e16c`, `manifest.json`, `background.js`, `content_shopee.js` |
 | C7 | Extensions (REA) | `cleanview-blocker` (`sha256: a9469438...f5e`, 2 files, 0 JS, 2.8 KB, 15 `declarativeNetRequest` rules) is safe & saves proxy bandwidth, though blocking GTM/GA uniformly across all profiles creates an adblock network signature. | **Observed / Inferred (trade-off)** | REA `ev_f458552e0ca4d7f1f3f3e2872d7c85619c8ec1554600ea95d5c89cdabc03c3de`, `rules.json:1-17` |
 | C8 | Anti-Detect / Transport | Modern anti-bot stacks cross-validate **JA4 TLS**, **HTTP/2 SETTINGS**, **HTTP/3 QUIC (UDP)**, **WebRTC/STUN IP leaks**, **DNS resolver region**, and `navigator.webdriver` / CDP `Runtime.enable` leaks. | **Reported** | `browserleaks.com`, `scrapfly.io`, `cleanip.io`, `dev.to` (`search_web`) |
@@ -40,7 +42,7 @@
 
 ## 3. Competitive & Technical Gap Matrix
 
-| Capability | Leading Antidetect / Agent Tools (2026) | CloakBrowserApp v6.2.0 Today | Gap Priority |
+| Capability | Leading Antidetect / Agent Tools (2026) | DuzkBrowser v6.2.0 Today | Gap Priority |
 |---|---|---|---|
 | **Chromium Core** | CloakBrowser Pro `159`, Orbita/SunBrowser current | `146.0.7680.177.5` (Free) + stale `0.7.3` editable mismatch | **P0** |
 | **Proxy & Leak Isolation** | Sticky backconnect pool, WebRTC/DNS/QUIC match, CGNAT-safe check, `--remote-debugging-address=127.0.0.1` | `--disable-quic` OK; missing `127.0.0.1` bind, missing `ProfileLock` in MCP, plaintext `http://ip-api.com`, `0/32` proxies assigned | **P0** |
@@ -61,7 +63,7 @@
 ### Wave 1 — Foundation, Security & Stealth Hardening (`P0`)
 1. **Resolve `CloakBrowser 0.7.3` vs `v146` Skew**
    - Either pin `cloakbrowser<0.7` for keyless `v146`, **or** add a Pro license key and align `resolve_browser_binary()` (strip `-pro`), `binary_capabilities()` (drop `tier`), `guard_browser()`, `license_denial()`, `build_launch_options()`, and `pip install -e . --no-deps` so `dist-info` matches `__version__`.
-2. **Harden CDP Binding, Locks & Proxy Safety** (`app.py`, `cloak_mcp_server.py`, `manager_core.py`)
+2. **Harden CDP Binding, Locks & Proxy Safety** (`app.py`, `duzk_mcp_server.py`, `manager_core.py`)
    - Pass `--remote-debugging-address=127.0.0.1` everywhere; adopt `Agent-Reach`'s **loopback-only WS path pinning** (`urlparse(ws).path` forced onto `127.0.0.1:<port>`).
    - Acquire `core.ProfileLock` inside `StandaloneBrowserManager.start()` / release on `stop()`.
    - Route unauthenticated proxy launches through `launch_persistent_context` (or inject `--fingerprint-webrtc-ip=auto` + GeoIP timezone/locale).
@@ -72,10 +74,10 @@
    - Stop overriding `fp_brand_version` with hardcoded `146` when Chromium binary major version differs (auto-align to installed binary major version!).
 4. **Extension Security Hygiene**
    - Keep `cleanview-blocker` **opt-in** per profile (bandwidth saver; avoid uniform adblock signature).
-   - Audit decision on `affiliate-clipper`: either quarantine/remove from `CloakBrowserApp\extensions` or patch it to target `127.0.0.1:19995` with explicit Bearer token, user-triggered clip (no silent hidden tabs / unprompted clipboard sniff), and isolated-world communication.
+   - Audit decision on `affiliate-clipper`: either quarantine/remove from `DuzkBrowser\extensions` or patch it to target `127.0.0.1:19995` with explicit Bearer token, user-triggered clip (no silent hidden tabs / unprompted clipboard sniff), and isolated-world communication.
 
 ### Wave 2 — Next-Gen AI Agent, Stealth Automation & Creator Safety (`P1`)
-5. **ARIA `[eN]` Snapshot + `x-ref` JSON-Schema Extraction** (`cloak_mcp_server.py`)
+5. **ARIA `[eN]` Snapshot + `x-ref` JSON-Schema Extraction** (`duzk_mcp_server.py`)
    - Port `camofox-browser/lib/aria-annotate.js` and `extract.js` to Python using Playwright `1.61.0`'s native `page.aria_snapshot()`.
    - Add `browser_click_ref`, `browser_type_ref`, `browser_upload_file`, `browser_wait_for_network_idle`, and `checkVisibility()` visibility checks (from `browser-harness`).
 6. **MCP 2026 Upgrade (Streamable HTTP + `outputSchema` + Async Tasks)**

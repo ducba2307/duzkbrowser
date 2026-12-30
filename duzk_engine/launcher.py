@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote, urlparse, urlunparse
 
-from .engines import CloakLegacy146Adapter, get_adapter, proxy_privacy_args, resolve_browser_binary
+from .engines import Legacy146Adapter, get_adapter, proxy_privacy_args, resolve_browser_binary
 from .geoip import resolve_proxy_exit_ip, resolve_proxy_geo_with_ip
 
 logger = logging.getLogger("duzkbrowser.launcher")
@@ -287,7 +287,7 @@ def build_args(
     stealth_args: bool,
     extra_args: list[str] | None,
     *,
-    engine_kind: str = CloakLegacy146Adapter.kind,
+    engine_kind: str = Legacy146Adapter.kind,
     timezone: str | None = None,
     locale: str | None = None,
     headless: bool = True,
@@ -405,7 +405,7 @@ def build_launch_options(
     if not info.get("installed") or not info.get("binary_path"):
         raise RuntimeError(info.get("error") or "Chưa tìm thấy lõi Chromium cục bộ.")
 
-    active_kind = str(info.get("kind") or CloakLegacy146Adapter.kind)
+    active_kind = str(info.get("kind") or Legacy146Adapter.kind)
     timezone, locale, exit_ip = maybe_resolve_geoip(
         geoip,
         proxy,
@@ -501,7 +501,7 @@ def launch_persistent_context(
         preferred_kind=engine_kind,
         preferred_version=browser_version,
     )
-    active_kind = str(resolved_info.get("kind") or CloakLegacy146Adapter.kind)
+    active_kind = str(resolved_info.get("kind") or Legacy146Adapter.kind)
 
     seed_args = persistent_seed_args(user_data_dir, stealth_args, args)
     opts = build_launch_options(

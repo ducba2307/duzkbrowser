@@ -146,17 +146,8 @@ def ensure_geoip_db() -> Path | None:
         _maybe_trigger_update(dest)
         return dest
 
-    # Opportunistic zero-network reuse if legacy cache already exists cleanly
-    legacy = Path.home() / ".cloakbrowser" / "geoip" / GEOIP_DB_FILENAME
     with _GEOIP_DOWNLOAD_LOCK:
         if dest.is_file():
-            return dest
-        if legacy.is_file():
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            tmp_fd, tmp_name = tempfile.mkstemp(dir=dest.parent, suffix=".tmp")
-            os.close(tmp_fd)
-            Path(tmp_name).write_bytes(legacy.read_bytes())
-            os.replace(tmp_name, dest)
             return dest
         try:
             _download_geoip_db(dest)

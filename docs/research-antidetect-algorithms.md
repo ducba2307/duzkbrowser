@@ -1,7 +1,9 @@
 # Deep Reverse-Engineering & Algorithm Blueprint: CloakBrowser → Standalone `duzkbrowser`
 
+> **Ghi chú tên gọi**: app này trước đây tên `CloakBrowserApp`. Chữ `CloakBrowser` còn lại trong tài liệu chỉ sản phẩm/mã nguồn của CloakHQ, không phải tên app.
+
 > **Date**: 2026-12-24  
-> **Scope & Compliance**: Zero license/DRM circumvention (`cloakbrowser.dev/api/license/*`, exit codes 76–79 excluded) and zero vulnerability hunting. Findings distinguish **Observed** (local files in `D:\VIBECODE\CloakBrowser` & `CloakBrowserApp`, PE scans of `chrome.dll`, live probes on `chromium-146.0.7680.177.5`, direct HTTP fetches of `https://cloakbrowser.dev/`, and GitHub source tags of `adryfish/fingerprint-chromium` & `ungoogled-software/ungoogled-chromium-windows`) from **Reported** and **Unknown**.
+> **Scope & Compliance**: Zero license/DRM circumvention (`cloakbrowser.dev/api/license/*`, exit codes 76–79 excluded) and zero vulnerability hunting. Findings distinguish **Observed** (local files in `D:\VIBECODE\DuzkBrowser\archive\cloakbrowser-upstream` & `DuzkBrowser`, PE scans of `chrome.dll`, live probes on `chromium-146.0.7680.177.5`, direct HTTP fetches of `https://cloakbrowser.dev/`, and GitHub source tags of `adryfish/fingerprint-chromium` & `ungoogled-software/ungoogled-chromium-windows`) from **Reported** and **Unknown**.
 
 ---
 
@@ -13,63 +15,63 @@
   - Public JS bundles fetched: `/fp.js` (`427,701 B`), `PricingPro...CbIxSpnf.js` (`19,984 B`), `free-key-analytics.js` (shows GitHub OAuth CTA `/api/license/free/github/start` alongside email onboarding).
 - **Local vs Upstream Skew (**Observed**)**:
   - `https://cloakbrowser.dev/` live: Chromium **`v159`**, `108` patches. Tiers: Free (`1` seat), Solo (`5`, `$19/$29`), Team (`20`, `$49/$79`), Business (`200`, `$199/$249`), Scale (`2,000`, `$499/$699`), Enterprise.
-  - Local MIT repo [CloakBrowser/README.md](file:///d:/VIBECODE/CloakBrowser/README.md) (`v0.7.3`): Chromium `156.0.8078.47.8` (`87` patches).
-  - Local cached binary [chrome.dll](file:///d:/VIBECODE/CloakBrowserData/cache/chromium-146.0.7680.177.5/chrome.dll) (`281.3 MB`): **`146.0.7680.177.5`** (`58` patches per [CHANGELOG.md](file:///d:/VIBECODE/CloakBrowser/CHANGELOG.md#L346)).
-  - **Missing `CloakBrowser/docs/`**: `D:\VIBECODE\CloakBrowser\docs\` does **not** exist on disk or in git history ([.gitignore](file:///d:/VIBECODE/CloakBrowser/.gitignore#L52) excludes `docs/`); referenced investigation findings (`docs/chrome40-fpjs-font-minimum-set-investigation.md`) live inline as font allowlists in [browser.py](file:///d:/VIBECODE/CloakBrowser/cloakbrowser/browser.py#L1621-L1675) and [fonts.ts](file:///d:/VIBECODE/CloakBrowser/js/src/fonts.ts#L20-L79).
+  - Local MIT repo [CloakBrowser/README.md](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/README.md) (`v0.7.3`): Chromium `156.0.8078.47.8` (`87` patches).
+  - Local cached binary [chrome.dll](file:///d:/VIBECODE/DuzkBrowser/engines/chromium-146.0.7680.177.5/chrome.dll) (`281.3 MB`): **`146.0.7680.177.5`** (`58` patches per [CHANGELOG.md](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/CHANGELOG.md#L346)).
+  - **Missing `CloakBrowser/docs/`**: `D:\VIBECODE\DuzkBrowser\archive\cloakbrowser-upstream\docs\` does **not** exist on disk or in git history ([.gitignore](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/.gitignore#L52) excludes `docs/`); referenced investigation findings (`docs/chrome40-fpjs-font-minimum-set-investigation.md`) live inline as font allowlists in [browser.py](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/cloakbrowser/browser.py#L1621-L1675) and [fonts.ts](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/js/src/fonts.ts#L20-L79).
 
 ### 1.2 Legal Clean-Room Rule (**Observed**)
-- Python/JS/.NET wrappers + `CloakBrowser-Manager` GUI are **MIT** ([LICENSE](file:///d:/VIBECODE/CloakBrowser/LICENSE)).
+- Python/JS/.NET wrappers + `CloakBrowser-Manager` GUI are **MIT** ([LICENSE](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/LICENSE)).
 - CloakBrowser's compiled binaries (`BINARY-LICENSE.md`, `https://cloakbrowser.dev/legal/` §6) prohibit redistributing, embedding, reselling, or reverse engineering their Pro/binary artifacts.
 - **Consequence for `duzkbrowser`**: Build our own independent engine on **open-source `ungoogled-chromium` + `adryfish/fingerprint-chromium` + clean-room C++ patches** (plus vendor MIT Python runtime utilities cleanly with MIT notice).
 
 ---
 
-## 2. MIT Wrapper & Driver Algorithms (`D:\VIBECODE\CloakBrowser`)
+## 2. MIT Wrapper & Driver Algorithms (`D:\VIBECODE\DuzkBrowser\archive\cloakbrowser-upstream`)
 
 ### 2.1 Launch Hygiene, Window Coherence & Sync Event Pump
-- **Ignored Playwright Defaults ([config.py](file:///d:/VIBECODE/CloakBrowser/cloakbrowser/config.py#L34))**: Strips `--enable-automation` and `--enable-unsafe-swiftshader`.
-- **Priority Flag Dedup (`build_args`, [browser.py](file:///d:/VIBECODE/CloakBrowser/cloakbrowser/browser.py#L1534-L1602))**: Keys deduplication map by `arg.split("=", 1)[0]`:
+- **Ignored Playwright Defaults ([config.py](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/cloakbrowser/config.py#L34))**: Strips `--enable-automation` and `--enable-unsafe-swiftshader`.
+- **Priority Flag Dedup (`build_args`, [browser.py](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/cloakbrowser/browser.py#L1534-L1602))**: Keys deduplication map by `arg.split("=", 1)[0]`:
   `stealth_args` (`--no-sandbox`, `--fingerprint=<seed>`, `--fingerprint-platform=windows|macos`) `<` `--ignore-gpu-blocklist` (auto on Windows / headed) `<` `extra_args` `<` explicit `timezone`/`locale` `<` `--load-extension` / `--disable-extensions-except` `<` `--start-maximized` (when no `--window-size`/`--window-position`).
-- **No-Viewport Coherence ([browser.py](file:///d:/VIBECODE/CloakBrowser/cloakbrowser/browser.py#L310-L375))**: Forces `no_viewport=True` when `viewport` is omitted so Playwright's `1280x720` default does not violate `outerWidth >= innerWidth`.
-- **Atomic Seed Locking ([config.py](file:///d:/VIBECODE/CloakBrowser/cloakbrowser/config.py#L39-L121))**: Writes decimal seed `10000..99999\n` (ASCII LF, `fsync`) via temp file + `os.link(tmp, path)` (`open("x")` fallback + `20 × 50ms` empty-file retry). Note `.duzkbrowser-seed` should fall back cleanly to reading existing `.cloakbrowser-seed` files across the 32 profiles.
-- **Sync Event-Loop Sleep Pump ([browser.py](file:///d:/VIBECODE/CloakBrowser/cloakbrowser/browser.py#L59-L69))**: Replaces per-thread `time.sleep(s)` for `s >= 0.1s` with `owner._sync(asyncio.sleep(s))` so synchronous scripts pumping waits keep CDP events flowing (preventing Windows Turnstile stalls).
+- **No-Viewport Coherence ([browser.py](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/cloakbrowser/browser.py#L310-L375))**: Forces `no_viewport=True` when `viewport` is omitted so Playwright's `1280x720` default does not violate `outerWidth >= innerWidth`.
+- **Atomic Seed Locking ([config.py](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/cloakbrowser/config.py#L39-L121))**: Writes decimal seed `10000..99999\n` (ASCII LF, `fsync`) via temp file + `os.link(tmp, path)` (`open("x")` fallback + `20 × 50ms` empty-file retry). Note `.duzkbrowser-seed` should fall back cleanly to reading existing `.cloakbrowser-seed` files across the 32 profiles.
+- **Sync Event-Loop Sleep Pump ([browser.py](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/cloakbrowser/browser.py#L59-L69))**: Replaces per-thread `time.sleep(s)` for `s >= 0.1s` with `owner._sync(asyncio.sleep(s))` so synchronous scripts pumping waits keep CDP events flowing (preventing Windows Turnstile stalls).
 
 ### 2.2 Proxy Normalization, Offline GeoIP & Free WebRTC Exit-IP
-- **Last-`@` Credential Encoding ([browser.py](file:///d:/VIBECODE/CloakBrowser/cloakbrowser/browser.py#L1203-L1314,L1871-L1915))**: Splits `userinfo@host` at the **last `@`**, runs `unquote` → `quote(..., safe="")` so `=`, `@`, `%` inside passwords survive Chromium parsing. Routes SOCKS5 and authenticated HTTP(S) proxies directly via `--proxy-server=` (bypassing CDP `Fetch.authRequired`).
-- **Single-Flight Offline GeoIP + WebRTC ([geoip.py](file:///d:/VIBECODE/CloakBrowser/cloakbrowser/geoip.py#L92-L383), [browser.py](file:///d:/VIBECODE/CloakBrowser/cloakbrowser/browser.py#L1424-L1531))**:
+- **Last-`@` Credential Encoding ([browser.py](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/cloakbrowser/browser.py#L1203-L1314,L1871-L1915))**: Splits `userinfo@host` at the **last `@`**, runs `unquote` → `quote(..., safe="")` so `=`, `@`, `%` inside passwords survive Chromium parsing. Routes SOCKS5 and authenticated HTTP(S) proxies directly via `--proxy-server=` (bypassing CDP `Fetch.authRequired`).
+- **Single-Flight Offline GeoIP + WebRTC ([geoip.py](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/cloakbrowser/geoip.py#L92-L383), [browser.py](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/cloakbrowser/browser.py#L1424-L1531))**:
   - Downloads `GeoLite2-City.mmdb` (~70 MB, P3TERX GitHub mirror, no key, 30-day refresh) under `_GEOIP_DOWNLOAD_LOCK` + atomic `os.replace`. For `duzkbrowser`, store under `data/geoip/GeoLite2-City.mmdb`.
   - Queries egress IP via HTTPS (`api.ipify.org`, `checkip.amazonaws.com`, `ifconfig.me/ip`) through the proxy (`httpx` + `socksio`).
   - Validates hostname fallback using `ipaddress.ip_address(ip).is_global` (rejecting RFC1918, CGNAT `100.64.0.0/10`, ULA `fc00::/7`).
   - Reuses resolved `exit_ip` for `--fingerprint-webrtc-ip=<exit_ip>` with zero extra requests.
 
 ### 2.3 Behavioral Engine (`humanize` + CDP Isolated-World Driver)
-- **Mouse Trajectory ([mouse.py](file:///d:/VIBECODE/CloakBrowser/cloakbrowser/human/mouse.py#L25-L207))**:
+- **Mouse Trajectory ([mouse.py](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/cloakbrowser/human/mouse.py#L25-L207))**:
   - **Duration**: Fitts' law `median = base + per_bit * log2(1 + dist / 8)` with log-normal spread (`sigma=0.3`), clamped `>= 33.33ms` (`2 * 1000/60`).
   - **Time-Warped Minimum-Jerk**: `u = t^k` where `k = ln(0.5) / ln(peak)`, `peak ~ U(0.22, 0.38)`, then `s(u) = 10u^3 - 15u^4 + 6u^5` (fast early peak, slow deceleration tail).
   - **Path Geometry**: Same-side cubic Bézier (80% same-side bend) + lateral sine drift `amp * sin(pi * t) * sin(phi + 2*pi*waves*t)`, ~60 Hz jittered samples, deduplicated coordinates.
   - **Overshoot (`dist > 40px`)**: `35%` chance (`45%` careful) + `40–140ms` dwell + corrective Fitts stroke.
-  - **Clock Compensation ([engine.py](file:///d:/VIBECODE/CloakBrowser/cloakbrowser/human/engine.py#L336-L350))**: Accumulates elapsed CDP round-trip latency so pointer speed stays physical.
-- **Keyboard Timing ([keyboard.py](file:///d:/VIBECODE/CloakBrowser/cloakbrowser/human/keyboard.py#L72-L262))**:
+  - **Clock Compensation ([engine.py](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/cloakbrowser/human/engine.py#L336-L350))**: Accumulates elapsed CDP round-trip latency so pointer speed stays physical.
+- **Keyboard Timing ([keyboard.py](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/cloakbrowser/human/keyboard.py#L72-L262))**:
   - Based on Aalto 136M Keystrokes dataset: `gap_factor` = `1.3` (after space), `0.9` (into space), `1.05` (repeat), `0.85` (alternating hands via `_LEFT_HAND`), `1.1` (same hand) + `15%` word-start thinking pauses (`300–1000ms`), independent `keyDown`/`keyUp` scheduling (~20% key rollover), `Shift` lead/lag, `4%` adjacent-key typo model verified via `activeValue()`.
   - Dispatches characters & `SHIFT_SYMBOLS` via `Input.dispatchKeyEvent` (`isTrusted === true`, zero JS stack trace); uses `insert_text` for non-ASCII / IME.
-- **Whole-Notch Scroller & CSS Containing Block ([engine.py](file:///d:/VIBECODE/CloakBrowser/cloakbrowser/human/engine.py#L538-L684), [world.py](file:///d:/VIBECODE/CloakBrowser/cloakbrowser/human/world.py#L239-L263))**:
+- **Whole-Notch Scroller & CSS Containing Block ([engine.py](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/cloakbrowser/human/engine.py#L538-L684), [world.py](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/cloakbrowser/human/world.py#L239-L263))**:
   - Uses whole platform notches (**Windows `100px`, macOS `40px`, Linux `120px`**) aligning `deltaY` with `wheelDeltaY = ±120`.
   - `_HELPERS_JS.scroller()` inspects `transform`, `perspective`, `filter`, `backdropFilter`, `contain`, `willChange`, `containerType` when climbing `position: fixed`/`absolute` ancestors.
 - **Isolated-World Injection (`injected.py`, `world.py`)**:
-  - Extracts Playwright's `InjectedScript` literal from `coreBundle.js` (`find_injected_literal`, [injected.py](file:///d:/VIBECODE/CloakBrowser/cloakbrowser/human/injected.py#L46-L75)), decodes via isolated `_raw_eval` ([world.py](file:///d:/VIBECODE/CloakBrowser/cloakbrowser/human/world.py#L514)), stubs `_setupGlobalListenersRemovalDetection` and `_setupHitTargetInterceptors`, and binds `globalThis.__cloakInjected` (`build_install_js`, [injected.py](file:///d:/VIBECODE/CloakBrowser/cloakbrowser/human/injected.py#L78-L112)).
-  - **OOPIF & Same-Process Frames (`_locate_child`, [world.py](file:///d:/VIBECODE/CloakBrowser/cloakbrowser/human/world.py#L465-L480,L699-L723))**: Uses `page.context.new_cdp_session(frame)` for OOPIFs; on same-process iframes traverses parent `Page.getFrameTree` matching `url + urlFragment` + attach-order index (ignoring mutable `frame.name`).
-  - Creates world via `Page.createIsolatedWorld` passing Chromium's spelling `"grantUniveralAccess": True` ([world.py](file:///d:/VIBECODE/CloakBrowser/cloakbrowser/human/world.py#L505)), pierces `<input type=date|time>` closed shadow DOM with `DOM.describeNode(depth=-1, pierce=True)`, checks nested iframe hit targets with `DOM.getFrameOwner`, and bounds awaits via `BoundedCalls` + `ACTION` `ContextVar` ([world.py](file:///d:/VIBECODE/CloakBrowser/cloakbrowser/human/world.py#L59-L102)).
+  - Extracts Playwright's `InjectedScript` literal from `coreBundle.js` (`find_injected_literal`, [injected.py](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/cloakbrowser/human/injected.py#L46-L75)), decodes via isolated `_raw_eval` ([world.py](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/cloakbrowser/human/world.py#L514)), stubs `_setupGlobalListenersRemovalDetection` and `_setupHitTargetInterceptors`, and binds `globalThis.__cloakInjected` (`build_install_js`, [injected.py](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/cloakbrowser/human/injected.py#L78-L112)).
+  - **OOPIF & Same-Process Frames (`_locate_child`, [world.py](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/cloakbrowser/human/world.py#L465-L480,L699-L723))**: Uses `page.context.new_cdp_session(frame)` for OOPIFs; on same-process iframes traverses parent `Page.getFrameTree` matching `url + urlFragment` + attach-order index (ignoring mutable `frame.name`).
+  - Creates world via `Page.createIsolatedWorld` passing Chromium's spelling `"grantUniveralAccess": True` ([world.py](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/cloakbrowser/human/world.py#L505)), pierces `<input type=date|time>` closed shadow DOM with `DOM.describeNode(depth=-1, pierce=True)`, checks nested iframe hit targets with `DOM.getFrameOwner`, and bounds awaits via `BoundedCalls` + `ACTION` `ContextVar` ([world.py](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/cloakbrowser/human/world.py#L59-L102)).
 
 ### 2.4 Local CDP Multiplexer & Ed25519 Installer
-- **`bin/cloakserve` ([cloakserve](file:///d:/VIBECODE/CloakBrowser/bin/cloakserve))**: Validates `Origin` (`devtools://`, loopback host, or None), passes `--remote-debugging-address=127.0.0.1` ([L387](file:///d:/VIBECODE/CloakBrowser/bin/cloakserve#L387)), rewrites WS URLs per `fingerprint` seed, sends `30s` heartbeats, terminates Chrome with `SIGINT` (ensuring cookie DB flush), and enforces idle timeouts.
-- **Installer Verification ([download.py](file:///d:/VIBECODE/CloakBrowser/cloakbrowser/download.py#L553-L702))**: Ed25519 signature (`SHA256SUMS.sig`) + `version=<v>` manifest pinning + Windows retry rename (`TRANSIENT_RENAME_ATTEMPTS = 10`). Note `widevine.py:21-23` is **Linux-only** (no-op on Windows due to DRM host check).
+- **`bin/cloakserve` ([cloakserve](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/bin/cloakserve))**: Validates `Origin` (`devtools://`, loopback host, or None), passes `--remote-debugging-address=127.0.0.1` ([L387](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/bin/cloakserve#L387)), rewrites WS URLs per `fingerprint` seed, sends `30s` heartbeats, terminates Chrome with `SIGINT` (ensuring cookie DB flush), and enforces idle timeouts.
+- **Installer Verification ([download.py](file:///d:/VIBECODE/DuzkBrowser/archive/cloakbrowser-upstream/cloakbrowser/download.py#L553-L702))**: Ed25519 signature (`SHA256SUMS.sig`) + `version=<v>` manifest pinning + Windows retry rename (`TRANSIENT_RENAME_ATTEMPTS = 10`). Note `widevine.py:21-23` is **Linux-only** (no-op on Windows due to DRM host check).
 
 ---
 
 ## 3. Engine-Level C++ Algorithms: Local `v146` Probes vs `adryfish/fingerprint-chromium` (`v148` & `v142`)
 
 ### 3.1 Switch & Feature Inventory Comparison
-- **Local `v146.0.7680.177.5` [chrome.dll](file:///d:/VIBECODE/CloakBrowserData/cache/chromium-146.0.7680.177.5/chrome.dll)** (**Observed** PE scan + live probes):
+- **Local `v146.0.7680.177.5` [chrome.dll](file:///d:/VIBECODE/DuzkBrowser/engines/chromium-146.0.7680.177.5/chrome.dll)** (**Observed** PE scan + live probes):
   - **19 `--fingerprint*` flags**: `fingerprint`, `fingerprint-brand`, `fingerprint-brand-version`, `fingerprint-gpu-vendor`, `fingerprint-gpu-renderer`, `fingerprint-hardware-concurrency`, `fingerprint-device-memory`, `fingerprint-fonts-dir`, `fingerprint-locale`, `fingerprint-storage-quota`, `fingerprint-noise`, `fingerprint-webrtc-ip`, `fingerprint-timezone`, `fingerprint-taskbar-height`, `fingerprint-screen-width`, `fingerprint-screen-height`, `fingerprint-platform`, `fingerprint-platform-version`, `fingerprint-location` (plus 3 Bromite switches & `disable-encryption`).
   - **Absent in `v146`**: `disable-spoofing`, `remote-debugging-address` (Chrome binds `127.0.0.1` unconditionally on Windows), `--fingerprint=off` (still spoofs `RTX 3080` + noise), `--fingerprint-network`, `--fingerprint-battery`, `--fingerprint-transparent-proxy*`, `--fingerprint-portable-cookies`, `--fingerprint-windows-font-metrics`, `--fingerprint-allow-3p-cookies`, `--fingerprint-sapi-voices`, `--fingerprint-max-touch-points`, `--fingerprint-search-engine`.
 - **Open-Source `adryfish/fingerprint-chromium` (`148.0.7778.215` vs `150.0.7871.186`)**:
@@ -91,14 +93,14 @@
 
 ---
 
-## 4. Direct Decoupling Audit of `CloakBrowserApp` (`v6.2.0`)
+## 4. Direct Decoupling Audit of `DuzkBrowser` (`v6.2.0`)
 
-Verified dependencies & P0 bugs across [CloakBrowserApp](file:///d:/VIBECODE/CloakBrowserApp):
-1. **[manager_core.py](file:///d:/VIBECODE/CloakBrowserApp/manager_core.py)**: `../CloakBrowser` `sys.path` (`L108-110`), `CLOAKBROWSER_CACHE_DIR` (`L145`), `secure_browser_args()` (`L537-600`: hardcoded `storage-quota=5000`, skips `--fingerprint-noise=false` when `fp_noise=False`, passes inert `v148+` flags on `v146`, omits `fonts-dir`/`taskbar-height`), `test_proxy` plaintext `http://ip-api.com` (`L1774`), `resolve_browser_binary` missing `-pro` strip (`L2527`), `system_diagnostics`/`binary_capabilities`/`validate_browser_version`/`safe_browser_update`/`_launch_cookie_context` (`L2515-3184`).
-2. **[app.py](file:///d:/VIBECODE/CloakBrowserApp/app.py)**: `_set_license_key()` (`L1601-1627`), `_run_standalone()` (`L4108-4244`, omits `127.0.0.1` CDP bind), `run()` (`L4246-4401`), disposable launch (`L6532-6560`), update check (`L7371-7373`), smoke test (`L7891-7916` requiring `chromium_sandbox=True`).
-3. **[cloak_mcp_server.py](file:///d:/VIBECODE/CloakBrowserApp/cloak_mcp_server.py)**: `StandaloneBrowserManager` (`L156-319`) missing `ProfileLock`, auth branch uses `cloakbrowser` (`L203`), unauth branch (`L262-319`) skips `geoip`, `--fingerprint-webrtc-ip`, `humanize_mode`, mobile kwargs.
-4. **[dialogs_creator.py](file:///d:/VIBECODE/CloakBrowserApp/dialogs_creator.py#L1668-L1700)**: Warmup runner imports `cloakbrowser.launch_persistent_context` directly.
-5. **[account_discovery.py](file:///d:/VIBECODE/CloakBrowserApp/account_discovery.py#L421-L440)**, **[synchronizer.py](file:///d:/VIBECODE/CloakBrowserApp/synchronizer.py#L169-L231)**, **[creator_ops.py](file:///d:/VIBECODE/CloakBrowserApp/creator_ops.py#L520,L538,L874,L894)** (`wait_for_timeout(1800)`, `insert_text`, unclosed seeding tab), **[fingerprint_pool.py](file:///d:/VIBECODE/CloakBrowserApp/fingerprint_pool.py#L12-L227)** (`146` hardcoded), **[CloakBrowserManager.spec](file:///d:/VIBECODE/CloakBrowserApp/CloakBrowserManager.spec)** (`collect_all('cloakbrowser')`), **[run_app.bat](file:///d:/VIBECODE/CloakBrowserApp/run_app.bat)**.
+Verified dependencies & P0 bugs across [DuzkBrowser](file:///d:/VIBECODE/DuzkBrowser):
+1. **[manager_core.py](file:///d:/VIBECODE/DuzkBrowser/src/core/manager_core.py)**: `../CloakBrowser` `sys.path` (`L108-110`), `CLOAKBROWSER_CACHE_DIR` (`L145`), `secure_browser_args()` (`L537-600`: hardcoded `storage-quota=5000`, skips `--fingerprint-noise=false` when `fp_noise=False`, passes inert `v148+` flags on `v146`, omits `fonts-dir`/`taskbar-height`), `test_proxy` plaintext `http://ip-api.com` (`L1774`), `resolve_browser_binary` missing `-pro` strip (`L2527`), `system_diagnostics`/`binary_capabilities`/`validate_browser_version`/`safe_browser_update`/`_launch_cookie_context` (`L2515-3184`).
+2. **[app.py](file:///d:/VIBECODE/DuzkBrowser/app.py)**: `_set_license_key()` (`L1601-1627`), `_run_standalone()` (`L4108-4244`, omits `127.0.0.1` CDP bind), `run()` (`L4246-4401`), disposable launch (`L6532-6560`), update check (`L7371-7373`), smoke test (`L7891-7916` requiring `chromium_sandbox=True`).
+3. **[duzk_mcp_server.py](file:///d:/VIBECODE/DuzkBrowser/src/server/duzk_mcp_server.py)**: `StandaloneBrowserManager` (`L156-319`) missing `ProfileLock`, auth branch uses `cloakbrowser` (`L203`), unauth branch (`L262-319`) skips `geoip`, `--fingerprint-webrtc-ip`, `humanize_mode`, mobile kwargs.
+4. **[dialogs_creator.py](file:///d:/VIBECODE/DuzkBrowser/src/ui/dialogs_creator.py#L1668-L1700)**: Warmup runner imports `cloakbrowser.launch_persistent_context` directly.
+5. **[account_discovery.py](file:///d:/VIBECODE/DuzkBrowser/src/core/account_discovery.py#L421-L440)**, **[synchronizer.py](file:///d:/VIBECODE/DuzkBrowser/src/automation/synchronizer.py#L169-L231)**, **[creator_ops.py](file:///d:/VIBECODE/DuzkBrowser/src/automation/creator_ops.py#L520,L538,L874,L894)** (`wait_for_timeout(1800)`, `insert_text`, unclosed seeding tab), **[fingerprint_pool.py](file:///d:/VIBECODE/DuzkBrowser/src/core/fingerprint_pool.py#L12-L227)** (`146` hardcoded), **[DuzkBrowserManager.spec](file:///d:/VIBECODE/DuzkBrowser/DuzkBrowserManager.spec)** (`collect_all('cloakbrowser')`), **[run_app.bat](file:///d:/VIBECODE/DuzkBrowser/scripts/run_app.bat)**.
 
 ---
 

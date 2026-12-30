@@ -74,7 +74,7 @@ def _isolated_data_root():
                 setattr(core, k, v)
 
 
-def _create_test_manager() -> app.CloakManager:
+def _create_test_manager() -> app.DuzkManager:
     ui_theme = app.ui_theme
     tm = ui_theme.ThemeManager(
         mode=ui_theme.DEFAULT_MODE,
@@ -82,13 +82,13 @@ def _create_test_manager() -> app.CloakManager:
     )
     user = app.personal_user()
     core.set_audit_actor(user["username"])
-    mgr = app.CloakManager(user, personal_mode=True, enable_recovery=False, theme_manager=tm)
+    mgr = app.DuzkManager(user, personal_mode=True, enable_recovery=False, theme_manager=tm)
     mgr.withdraw()
     return mgr
 
 
 def _pump_http_request(
-    mgr: app.CloakManager,
+    mgr: app.DuzkManager,
     url: str,
     *,
     method: str = "GET",
@@ -658,7 +658,7 @@ class TestSafeWorkflowDialogAndCli(unittest.TestCase):
                     finally:
                         dlg.destroy()
 
-                    # Verify CloakManager._safe_workflow passes active debug_port/ws_endpoint + target_profile
+                    # Verify DuzkManager._safe_workflow passes active debug_port/ws_endpoint + target_profile
                     fake_worker = MagicMock()
                     fake_worker.is_alive.return_value = True
                     fake_worker.debug_port = 9555
@@ -735,7 +735,7 @@ class TestSafeWorkflowDialogAndCli(unittest.TestCase):
             self.assertFalse((Path(tmp) / ".mcp.json").exists())
 
 
-class TestCloakManagerDestroyTeardown(unittest.TestCase):
+class TestDuzkManagerDestroyTeardown(unittest.TestCase):
     def test_destroy_with_open_proxy_dialog_and_child_after_callbacks_exits_cleanly(self) -> None:
         try:
             with _isolated_data_root() as tmp:

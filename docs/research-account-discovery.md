@@ -1,18 +1,18 @@
 # Research: Tự động nhận diện & tra cứu tài khoản đã đăng nhập trên từng Profile
 
 **Ngày khảo sát:** 2026-12-08  
-**Phạm vi:** `d:\VIBECODE\CloakBrowserApp` và `d:\VIBECODE\CloakBrowserApp\data\profiles`
+**Phạm vi:** `d:\VIBECODE\DuzkBrowser` và `d:\VIBECODE\DuzkBrowser\data\profiles`
 
 ---
 
 ## 1. Hiện trạng phát hiện trên mã nguồn & dữ liệu thực tế
 
-1. **Dữ liệu nhập tay hiện bằng 0** (`d:\VIBECODE\CloakBrowserApp\data\profiles.json`):
+1. **Dữ liệu nhập tay hiện bằng 0** (`d:\VIBECODE\DuzkBrowser\data\profiles.json`):
    - Trong toàn bộ **32 hồ sơ**, **0/32** có sẵn `account_username` hoặc `account_email` được điền trong Tab *Tài khoản & 2FA*.
    - Người dùng đăng nhập trực tiếp bên trong cửa sổ Chromium khi mở profile nên thông tin tài khoản chỉ nằm trong thư mục dữ liệu Chromium (`data/profiles/<uuid>/Default/`).
-2. **Hiển thị & Tìm kiếm trong `CloakBrowserApp`** (`d:\VIBECODE\CloakBrowserApp\app.py`):
-   - `CloakManager._filtered_profiles()` (dòng 6513–6525) đã hỗ trợ tìm kiếm theo `account_username`, `account_email`, `channel_url`, `notes`, `tags`.
-   - Tuy nhiên bảng chính `CloakManager.tree` (dòng 5849–5860) hiện chỉ hiển thị 7 cột (`name`, `group`, `platform`, `proxy`, `geo`, `last`, `status`) — **chưa có cột hiển thị tài khoản / nền tảng đã đăng nhập**, dẫn đến việc phải mở từng hồ sơ để nhớ nick nào nằm ở đâu.
+2. **Hiển thị & Tìm kiếm trong `DuzkBrowser`** (`d:\VIBECODE\DuzkBrowser\app.py`):
+   - `DuzkManager._filtered_profiles()` (dòng 6513–6525) đã hỗ trợ tìm kiếm theo `account_username`, `account_email`, `channel_url`, `notes`, `tags`.
+   - Tuy nhiên bảng chính `DuzkManager.tree` (dòng 5849–5860) hiện chỉ hiển thị 7 cột (`name`, `group`, `platform`, `proxy`, `geo`, `last`, `status`) — **chưa có cột hiển thị tài khoản / nền tảng đã đăng nhập**, dẫn đến việc phải mở từng hồ sơ để nhớ nick nào nằm ở đâu.
 
 ---
 

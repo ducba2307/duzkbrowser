@@ -27,7 +27,7 @@ from playwright._impl._errors import Error
 
 from .injected import GLOBAL, build_install_js, find_injected_literal
 
-HELPERS = "__cloakH"
+HELPERS = "__duzkH"
 
 _decoded_source: Optional[str] = None
 
@@ -54,7 +54,7 @@ class Action:
         self.stalled = False
 
 
-ACTION: "contextvars.ContextVar[Optional[Action]]" = contextvars.ContextVar("cloak_human_action", default=None)
+ACTION: "contextvars.ContextVar[Optional[Action]]" = contextvars.ContextVar("duzk_human_action", default=None)
 
 
 async def bounded(aw: Awaitable[Any]) -> Any:
@@ -105,11 +105,11 @@ class BoundedCalls:
 
 # Helper library evaluated after the InjectedScript in every world.
 _HELPERS_JS = r"""(() => {
-if (globalThis.__cloakH) return true;
+if (globalThis.__duzkH) return true;
 const I = globalThis.__duzkInjected;
 const els = new Map(); let seq = 0;
 const put = (e) => { const id = ++seq; els.set(id, e); return id; };
-const get = (id) => { const e = els.get(id); if (!e) throw new Error('cloak:stale-element'); return e; };
+const get = (id) => { const e = els.get(id); if (!e) throw new Error('duzk:stale-element'); return e; };
 const textValue = (t) => t.isContentEditable ? t.textContent : ('value' in t ? String(t.value) : null);
 // display:contents elements have no box: use the union of what they render.
 const contentsBox = (root) => {
@@ -396,7 +396,7 @@ const H = {
              width: Math.max(0, this.clientWidth - pl - pr), height: Math.max(0, this.clientHeight - pt - pb) };
   },
 };
-Object.defineProperty(globalThis, '__cloakH', { value: H });
+Object.defineProperty(globalThis, '__duzkH', { value: H });
 return true;
 })()"""
 
@@ -405,7 +405,7 @@ def _stale(exc: BaseException) -> bool:
     msg = str(exc)
     return any(s in msg for s in (
         "Cannot find context", "Execution context was destroyed", "Inspected target navigated",
-        "cloak:stale-world", "Cannot find default execution context",
+        "duzk:stale-world", "Cannot find default execution context",
     ))
 
 
@@ -526,7 +526,7 @@ class Worlds:
         if "exceptionDetails" in res:
             det = res["exceptionDetails"]
             desc = (det.get("exception") or {}).get("description") or det.get("text", "")
-            if "cloak:stale-element" in desc:
+            if "duzk:stale-element" in desc:
                 raise StaleElement()
             raise StealthWorldError(f"duzkbrowser humanize: isolated-world script failed: {desc.splitlines()[0]}")
         return res["result"].get("value") if by_value else res["result"]

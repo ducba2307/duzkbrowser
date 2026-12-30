@@ -7,7 +7,7 @@
 ## Kiến trúc & Tính năng chính (v7.0.0)
 
 ### 1. Lõi độc lập `duzk_engine` & Đa dạng hóa Vân tay
-- **Đa engine không cần bản quyền bên thứ 3** (`duzk_engine/engines.py`): Hỗ trợ `CloakLegacy146Adapter` (Chromium 146 offline) và `FingerprintChromiumAdapter` (`adryfish/fingerprint-chromium` tải qua GitHub release với xác thực SHA-256 & chống Zip-Slip).
+- **Đa engine không cần bản quyền bên thứ 3** (`duzk_engine/engines.py`): Hỗ trợ `Legacy146Adapter` (Chromium 146 offline) và `FingerprintChromiumAdapter` (`adryfish/fingerprint-chromium` tải qua GitHub release với xác thực SHA-256 & chống Zip-Slip).
 - **Kho 38 cấu hình thiết bị + Matrix Synthesizer** (`fingerprint_pool.py`): Phủ Windows 10/11, macOS Apple Silicon, Linux Mesa/NVIDIA, iOS và Android; sinh tổ hợp GPU, CPU, RAM, độ phân giải, DPR (`--force-device-scale-factor`), chiều cao Taskbar (`--fingerprint-taskbar-height`), SSD Storage Quota (`16` mức `--fingerprint-storage-quota`), Dark/Light (`--force-dark-mode`), WebRTC Policy (`--force-webrtc-ip-handling-policy`), `--accept-lang`, `--fingerprint-fonts-dir`.
 - **Đa dạng hóa chống trùng lặp hàng loạt** (`⋯ Thêm > Đa dạng hóa phần cứng (FP)` / MCP `diversify_fingerprints`): Tự sửa các hồ sơ thiếu hoặc trùng phần cứng mà giữ nguyên `fingerprint_seed`, cookies và phiên đăng nhập.
 - **Bảo vệ danh tính & lưu trữ**: `fingerprint_seed` cố định bất biến, mã hóa DPAPI cho mật khẩu/2FA TOTP (`account_vault.py`), quét tài khoản đã đăng nhập read-only (`account_discovery.py`), dọn cache an toàn (`clean_profile_caches`) và phục hồi JSON nguyên tử kèm khóa phiên Windows.

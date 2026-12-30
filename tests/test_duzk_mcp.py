@@ -39,7 +39,7 @@ class TestMcpProtocolAndFraming(unittest.TestCase):
             {"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
             {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "find_profiles", "arguments": {"query": "Profile"}}},
             {"jsonrpc": "2.0", "id": 5, "method": "resources/list"},
-            {"jsonrpc": "2.0", "id": 6, "method": "resources/read", "params": {"uri": "cloak://agent-guide"}},
+            {"jsonrpc": "2.0", "id": 6, "method": "resources/read", "params": {"uri": "duzk://agent-guide"}},
             {"jsonrpc": "2.0", "id": 7, "method": "prompts/get", "params": {"name": "open-account-profile", "arguments": {"account": "demo@gmail.com"}}},
             {"jsonrpc": "2.0", "id": 8, "method": "unknown/method"},
         ]

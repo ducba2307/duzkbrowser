@@ -2,6 +2,9 @@
 
 ## Chưa phát hành
 
+- **DuzkEngine**: Trên lõi fingerprint-chromium, trang web không còn đọc được biến mang tên app (`__duzkEngineRuntimeApplied`).
+- **Đổi tên**: Thay nốt tên cũ CloakBrowser bằng DuzkBrowser trong mã nguồn, log, tài liệu và địa chỉ MCP (`duzk://…`). Địa chỉ `cloak://…` cũ vẫn đọc được; hồ sơ và backup cũ không đổi.
+- **Đổi tên**: Bỏ các biến `CLOAKBROWSER_APP_DIR`, `CLOAKBROWSER_CACHE_DIR`, `CLOAKBROWSER_BINARY_PATH` và các thư mục `CloakBrowserApp`, `CloakBrowserData`. Dùng `DUZK_APP_DIR`, `DUZK_CACHE_DIR`, `DUZK_BINARY_PATH`.
 - **Bảo mật**: Extension Affiliate Clipper dùng token riêng, chỉ gọi được 3 chức năng của nó. **Phải ghép đôi lại một lần**; nên bấm "Tạo lại Token" để vô hiệu token toàn quyền đã phát trước đây.
 - **Bảo mật**: Mở hồ sơ bằng tay không còn mở cổng điều khiển CDP. Dùng "Mở kèm tự động hóa" (hoặc API/MCP) khi cần quy trình, cookie trực tiếp, quét sâu hay đồng bộ thao tác qua CDP.
 - **Bảo mật**: Mật khẩu backup và gói đồng bộ mới cần ít nhất 10 ký tự. File cũ có mật khẩu ngắn vẫn mở được.

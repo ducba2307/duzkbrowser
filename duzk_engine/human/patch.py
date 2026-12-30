@@ -62,7 +62,7 @@ def _human_for(kind: str, wrapper: Any) -> Optional[Human]:
     # (checked once in _check_playwright). Swallowing an AttributeError here would
     # silently run Playwright's stock action on a humanized page.
     page = _impl_page(kind, wrapper._impl_obj)
-    return getattr(page, "_cloak_human", None) if page is not None else None
+    return getattr(page, "_duzk_human", None) if page is not None else None
 
 
 # Oldest Playwright whose client internals the engine relies on
@@ -416,10 +416,10 @@ class _StealthWorld:
 def _attach(page: Any, cfg: HumanConfig, cursor: CursorState, api: str) -> Human:
     _install(api)
     impl = page._impl_obj
-    human = getattr(impl, "_cloak_human", None)
+    human = getattr(impl, "_duzk_human", None)
     if human is None:
         human = Human(impl, cfg, cursor)
-        impl._cloak_human = human
+        impl._duzk_human = human
     page._original = _Originals(page)
     page._human_cfg = cfg
     page._human_cursor = cursor

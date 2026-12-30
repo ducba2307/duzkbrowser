@@ -368,13 +368,13 @@ class TestMcp2026ResourcesPromptsSnapshotAndTools(unittest.TestCase):
             self.assertEqual(
                 uris,
                 {
-                    "cloak://profiles",
-                    "cloak://agent-guide",
-                    "cloak://analytics/summary",
-                    "cloak://campaigns",
-                    "cloak://content-library",
-                    "cloak://affiliate-links",
-                    "cloak://workflows",
+                    "duzk://profiles",
+                    "duzk://agent-guide",
+                    "duzk://analytics/summary",
+                    "duzk://campaigns",
+                    "duzk://content-library",
+                    "duzk://affiliate-links",
+                    "duzk://workflows",
                 },
             )
 
@@ -382,29 +382,29 @@ class TestMcp2026ResourcesPromptsSnapshotAndTools(unittest.TestCase):
             tpl_uris = {t["uriTemplate"] for t in tpl_list}
             self.assertEqual(
                 tpl_uris,
-                {"cloak://profile/{id}", "cloak://analytics/{profile_id}", "cloak://campaigns/{id}"},
+                {"duzk://profile/{id}", "duzk://analytics/{profile_id}", "duzk://campaigns/{id}"},
             )
 
             for static_uri in (
-                "cloak://analytics/summary",
-                "cloak://campaigns",
-                "cloak://content-library",
-                "cloak://affiliate-links",
-                "cloak://workflows",
+                "duzk://analytics/summary",
+                "duzk://campaigns",
+                "duzk://content-library",
+                "duzk://affiliate-links",
+                "duzk://workflows",
             ):
                 rr = srv.handle_message({"jsonrpc": "2.0", "id": 10, "method": "resources/read", "params": {"uri": static_uri}})
                 self.assertIn("result", rr, f"Failed reading {static_uri}: {rr}")
                 parsed = json.loads(rr["result"]["contents"][0]["text"])
                 self.assertTrue(parsed["ok"])
 
-            r_prof = json.loads(srv.handle_message({"jsonrpc": "2.0", "id": 11, "method": "resources/read", "params": {"uri": f"cloak://profile/{pid}"}})["result"]["contents"][0]["text"])
+            r_prof = json.loads(srv.handle_message({"jsonrpc": "2.0", "id": 11, "method": "resources/read", "params": {"uri": f"duzk://profile/{pid}"}})["result"]["contents"][0]["text"])
             self.assertEqual(r_prof["profile"]["name"], "Shopee Creator")
 
-            r_ana = json.loads(srv.handle_message({"jsonrpc": "2.0", "id": 12, "method": "resources/read", "params": {"uri": f"cloak://analytics/{pid}"}})["result"]["contents"][0]["text"])
+            r_ana = json.loads(srv.handle_message({"jsonrpc": "2.0", "id": 12, "method": "resources/read", "params": {"uri": f"duzk://analytics/{pid}"}})["result"]["contents"][0]["text"])
             self.assertEqual(r_ana["summary"]["count"], 1)
             self.assertEqual(r_ana["history"]["count"], 1)
 
-            r_camp = json.loads(srv.handle_message({"jsonrpc": "2.0", "id": 13, "method": "resources/read", "params": {"uri": f"cloak://campaigns/{camp['id']}"}})["result"]["contents"][0]["text"])
+            r_camp = json.loads(srv.handle_message({"jsonrpc": "2.0", "id": 13, "method": "resources/read", "params": {"uri": f"duzk://campaigns/{camp['id']}"}})["result"]["contents"][0]["text"])
             self.assertEqual(r_camp["campaign"]["name"], "Camp Parity")
             self.assertEqual(r_camp["plan"]["planned_count"], 1)
 

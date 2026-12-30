@@ -112,24 +112,20 @@ class EngineAdapter(Protocol):
 
 
 def default_cache_roots(app_root: Path | None = None) -> list[Path]:
-    """Return ordered unique cache roots checking DuzkBrowserData and CloakBrowserData."""
+    """Return ordered unique cache roots for DuzkBrowser engines."""
     base = (app_root or APP_ROOT).resolve()
     candidates: list[Path] = []
-    for env_name in ("DUZK_CACHE_DIR", "CLOAKBROWSER_CACHE_DIR"):
-        raw = os.environ.get(env_name, "").strip()
-        if raw:
-            candidates.append(Path(raw).resolve())
+    raw = os.environ.get("DUZK_CACHE_DIR", "").strip()
+    if raw:
+        candidates.append(Path(raw).resolve())
 
     candidates.extend(
         [
             base / "engines",
             Path("D:/VIBECODE/DuzkBrowser/engines"),
             base.parent / "DuzkBrowserData" / "cache",
-            base.parent / "CloakBrowserData" / "cache",
             Path("D:/VIBECODE/DuzkBrowserData/cache"),
-            Path("D:/VIBECODE/CloakBrowserData/cache"),
             Path("D:/DuzkBrowserData/cache"),
-            Path("D:/CloakBrowserData/cache"),
             base / "engine",
             Path.home() / ".duzkbrowser" / "cache",
         ]
@@ -370,8 +366,8 @@ def proxy_privacy_args(engine_kind: str, proxy: Any) -> list[str]:
     return []
 
 
-class CloakLegacy146Adapter:
-    """Adapter for bundled offline keyless Cloak-era Chromium builds (e.g. 146.0.7680.177.5)."""
+class Legacy146Adapter:
+    """Adapter for bundled offline keyless Chromium builds (e.g. 146.0.7680.177.5)."""
 
     kind = "chromium_legacy"
     label = "Chromium 146 Offline (Keyless)"
@@ -772,7 +768,7 @@ class CamoufoxSlotAdapter:
 
 
 ADAPTERS: dict[str, EngineAdapter] = {
-    CloakLegacy146Adapter.kind: CloakLegacy146Adapter(),
+    Legacy146Adapter.kind: Legacy146Adapter(),
     FingerprintChromiumAdapter.kind: FingerprintChromiumAdapter(),
     CamoufoxSlotAdapter.kind: CamoufoxSlotAdapter(),
 }
@@ -839,7 +835,7 @@ def engine_capabilities(kind: str | None = None, *, with_runtime_bridge: bool = 
 
 
 def get_adapter(kind: str | None = None) -> EngineAdapter:
-    """Return engine adapter by kind, defaulting safely to CloakLegacy146Adapter."""
+    """Return engine adapter by kind, defaulting safely to Legacy146Adapter."""
     return ADAPTERS.get((kind or "").strip(), ADAPTERS[DEFAULT_ENGINE_KIND])
 
 
@@ -860,7 +856,7 @@ def resolve_browser_binary(
     cache_roots: list[Path] | None = None,
 ) -> dict[str, Any]:
     """Resolve active keyless browser binary honoring override, config, and safe v146 fallback."""
-    override = (os.environ.get("DUZK_BINARY_PATH") or os.environ.get("CLOAKBROWSER_BINARY_PATH") or "").strip()
+    override = os.environ.get("DUZK_BINARY_PATH", "").strip()
     if override and Path(override).is_file():
         parent_name = Path(override).parent.name
         inferred_kind = "fingerprint_chromium" if "fingerprint-chromium" in parent_name else DEFAULT_ENGINE_KIND
@@ -897,7 +893,7 @@ def resolve_browser_binary(
     if chosen is None and installs:
         # Prefer full-featured Chromium 146 Offline first, then other Chromium adapters before Camoufox.
         priority = {
-            CloakLegacy146Adapter.kind: 0,
+            Legacy146Adapter.kind: 0,
             FingerprintChromiumAdapter.kind: 1,
             CamoufoxSlotAdapter.kind: 2,
         }
@@ -914,7 +910,7 @@ def resolve_browser_binary(
             "tier": "keyless",
             "label": get_adapter(want_kind).label,
             "platform": "windows-x64" if platform.system() == "Windows" else platform.system().lower(),
-            "error": "Chưa tìm thấy lõi Chromium cục bộ trong DuzkBrowserData/cache hoặc CloakBrowserData/cache.",
+            "error": "Chưa tìm thấy lõi Chromium cục bộ trong thư mục engines của DuzkBrowser.",
         }
 
     return {

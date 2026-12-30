@@ -60,10 +60,10 @@ import workflow_core
 import uuid
 
 # Never log to stdout; stdout is reserved strictly for MCP JSON-RPC frames.
-logger = logging.getLogger("cloak_mcp")
+logger = logging.getLogger("duzk_mcp")
 if not logger.handlers:
     _handler = logging.StreamHandler(sys.stderr)
-    _handler.setFormatter(logging.Formatter("[cloak-mcp] %(levelname)s: %(message)s"))
+    _handler.setFormatter(logging.Formatter("[duzk-mcp] %(levelname)s: %(message)s"))
     logger.addHandler(_handler)
     logger.setLevel(logging.INFO)
 
@@ -4414,9 +4414,17 @@ class McpStdioServer:
         }
 
     def _read_resource(self, uri: str) -> dict[str, Any]:
-        if uri == "cloak://profiles":
+        """Read a resource; clients set up before the rename may still ask for cloak://."""
+        current = "duzk://" + uri[len("cloak://") :] if uri.startswith("cloak://") else uri
+        result = self._read_current_resource(current)
+        for item in result["contents"]:
+            item["uri"] = uri
+        return result
+
+    def _read_current_resource(self, uri: str) -> dict[str, Any]:
+        if uri == "duzk://profiles":
             return self._json_resource(uri, self.backend.find_profiles(limit=200))
-        if uri == "cloak://agent-guide":
+        if uri == "duzk://agent-guide":
             guide = (
                 "# DuzkBrowser Manager — AI Agent Guide\n\n"
                 "1. Call `find_profiles` (filter by account email, @handle, Facebook UID, platform, or group) to locate the target profile.\n"
@@ -4427,33 +4435,33 @@ class McpStdioServer:
                 "6. Call `stop_profile` when finished to save session cookies and update `detected_accounts`.\n"
             )
             return {"contents": [{"uri": uri, "mimeType": "text/markdown", "text": guide}]}
-        if uri == "cloak://analytics/summary":
+        if uri == "duzk://analytics/summary":
             return self._json_resource(uri, self.backend.get_channel_analytics(action="summary", limit=200))
-        if uri == "cloak://campaigns":
+        if uri == "duzk://campaigns":
             return self._json_resource(uri, self.backend.manage_campaigns(action="list"))
-        if uri == "cloak://content-library":
+        if uri == "duzk://content-library":
             return self._json_resource(uri, self.backend.content_library(action="list"))
-        if uri == "cloak://affiliate-links":
+        if uri == "duzk://affiliate-links":
             return self._json_resource(uri, self.backend.affiliate_links(action="list"))
-        if uri == "cloak://workflows":
+        if uri == "duzk://workflows":
             return self._json_resource(uri, self.backend.list_warmup_presets())
 
-        if uri.startswith("cloak://profile/"):
-            pid = urllib.parse.unquote(uri[len("cloak://profile/") :]).strip("/")
+        if uri.startswith("duzk://profile/"):
+            pid = urllib.parse.unquote(uri[len("duzk://profile/") :]).strip("/")
             if not pid:
                 raise KeyError(f"Unknown resource URI: {uri}")
             return self._json_resource(uri, self.backend.get_profile_detail(pid))
 
-        if uri.startswith("cloak://analytics/"):
-            pid = urllib.parse.unquote(uri[len("cloak://analytics/") :]).strip("/")
+        if uri.startswith("duzk://analytics/"):
+            pid = urllib.parse.unquote(uri[len("duzk://analytics/") :]).strip("/")
             if not pid:
                 raise KeyError(f"Unknown resource URI: {uri}")
             summary = self.backend.get_channel_analytics(action="summary", profile_ref=pid, limit=50)
             history = self.backend.get_channel_analytics(action="history", profile_ref=pid, limit=50)
             return self._json_resource(uri, {"ok": True, "profile": pid, "summary": summary, "history": history})
 
-        if uri.startswith("cloak://campaigns/"):
-            cid = urllib.parse.unquote(uri[len("cloak://campaigns/") :]).strip("/")
+        if uri.startswith("duzk://campaigns/"):
+            cid = urllib.parse.unquote(uri[len("duzk://campaigns/") :]).strip("/")
             if not cid:
                 raise KeyError(f"Unknown resource URI: {uri}")
             all_camps = self.backend.manage_campaigns(action="list")
@@ -4681,43 +4689,43 @@ class McpStdioServer:
                 result = {
                     "resources": [
                         {
-                            "uri": "cloak://profiles",
+                            "uri": "duzk://profiles",
                             "name": "DuzkBrowser Profiles & Detected Accounts",
                             "description": "Live profile roster with detected logged-in accounts and CDP endpoints.",
                             "mimeType": "application/json",
                         },
                         {
-                            "uri": "cloak://agent-guide",
+                            "uri": "duzk://agent-guide",
                             "name": "AI Agent Quickstart Guide",
                             "description": "Best practices for controlling DuzkBrowser profiles via MCP.",
                             "mimeType": "text/markdown",
                         },
                         {
-                            "uri": "cloak://analytics/summary",
+                            "uri": "duzk://analytics/summary",
                             "name": "Channel Analytics Summary",
                             "description": "Latest multi-channel KPI summary with growth deltas.",
                             "mimeType": "application/json",
                         },
                         {
-                            "uri": "cloak://campaigns",
+                            "uri": "duzk://campaigns",
                             "name": "Affiliate & Seeding Campaigns",
                             "description": "Configured multi-account seeding and affiliate campaigns.",
                             "mimeType": "application/json",
                         },
                         {
-                            "uri": "cloak://content-library",
+                            "uri": "duzk://content-library",
                             "name": "Content Templates Library",
                             "description": "Saved Spintax social content templates and clipped product metadata.",
                             "mimeType": "application/json",
                         },
                         {
-                            "uri": "cloak://affiliate-links",
+                            "uri": "duzk://affiliate-links",
                             "name": "Affiliate Links Catalog",
                             "description": "Saved Shopee, TikTok Shop, Amazon, and AccessTrade affiliate offers.",
                             "mimeType": "application/json",
                         },
                         {
-                            "uri": "cloak://workflows",
+                            "uri": "duzk://workflows",
                             "name": "Workflow & Cookie Robot Presets",
                             "description": "Built-in, social warm-up, Cookie Robot, and custom user workflow presets.",
                             "mimeType": "application/json",
@@ -4728,19 +4736,19 @@ class McpStdioServer:
                 result = {
                     "resourceTemplates": [
                         {
-                            "uriTemplate": "cloak://profile/{id}",
+                            "uriTemplate": "duzk://profile/{id}",
                             "name": "Profile Detail",
                             "description": "Full profile config, proxy, detected accounts, vault fields, and live CDP state.",
                             "mimeType": "application/json",
                         },
                         {
-                            "uriTemplate": "cloak://analytics/{profile_id}",
+                            "uriTemplate": "duzk://analytics/{profile_id}",
                             "name": "Profile Channel Analytics",
                             "description": "KPI summary and historical snapshots for a specific profile.",
                             "mimeType": "application/json",
                         },
                         {
-                            "uriTemplate": "cloak://campaigns/{id}",
+                            "uriTemplate": "duzk://campaigns/{id}",
                             "name": "Campaign Detail & Plan",
                             "description": "Campaign config, anti-duplicate task plan, and recent execution history.",
                             "mimeType": "application/json",

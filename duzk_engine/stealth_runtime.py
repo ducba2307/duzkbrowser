@@ -4,7 +4,7 @@ Provides deterministic, native-toString-masked runtime parity for capabilities
 absent from adryfish/fingerprint-chromium C++ flags (WebGL GPU vendor/renderer,
 screen/avail geometry + taskbar coherence, deterministic StorageManager quota,
 crash-free Canvas 2D noise, and WebDriver cleanliness) while leaving
-CloakLegacy146Adapter untouched (100% pure C++).
+Legacy146Adapter untouched (100% pure C++).
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from contextlib import suppress
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import tempfile
 from typing import Any
@@ -125,8 +126,9 @@ def build_stealth_init_script(
     return (
         "(function(){\n"
         "'use strict';\n"
-        "if (window.__duzkEngineRuntimeApplied) return;\n"
-        "try { Object.defineProperty(window, '__duzkEngineRuntimeApplied', { value: true, enumerable: false, configurable: false }); } catch (_) {}\n"
+        "// Run once per window. No global marker: any website could read it.\n"
+        f"const RUN_KEY = {json.dumps(secrets.token_hex(16))};\n"
+        "try { if (Function.prototype.toString.call(RUN_KEY) === RUN_KEY) return; } catch (_) {}\n"
         f"const CFG = {cfg_json};\n"
         "\n"
         "// Native Function.prototype.toString masker\n"
@@ -137,6 +139,7 @@ def build_stealth_init_script(
         "  return fn;\n"
         "};\n"
         "const _patchedToString = function toString() {\n"
+        "  if (this === RUN_KEY) return RUN_KEY;\n"
         "  if (_nativeMap.has(this)) return _nativeMap.get(this);\n"
         "  return _origToString.call(this);\n"
         "};\n"

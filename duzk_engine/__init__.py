@@ -5,7 +5,7 @@ from __future__ import annotations
 from .engines import (
     ADAPTERS,
     CamoufoxSlotAdapter,
-    CloakLegacy146Adapter,
+    Legacy146Adapter,
     DEFAULT_ENGINE_KIND,
     EngineInstall,
     FingerprintChromiumAdapter,
@@ -72,7 +72,7 @@ __all__ = [
     "BACKCONNECT_PROVIDERS",
     "BRIDGE_DIR_NAME",
     "CamoufoxSlotAdapter",
-    "CloakLegacy146Adapter",
+    "Legacy146Adapter",
     "COUNTRY_LOCALE_MAP",
     "DEFAULT_ENGINE_KIND",
     "DownloadCaptureManager",

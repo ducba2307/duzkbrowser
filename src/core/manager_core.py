@@ -39,9 +39,8 @@ import fingerprint_pool as _fp_pool
 
 
 def _resolve_app_root() -> Path:
-    for env_name in ("DUZK_APP_DIR", "CLOAKBROWSER_APP_DIR"):
-        if os.environ.get(env_name):
-            return Path(os.environ[env_name]).resolve()
+    if os.environ.get("DUZK_APP_DIR"):
+        return Path(os.environ["DUZK_APP_DIR"]).resolve()
 
     base = Path(__file__).resolve().parent
     for candidate in (base, base.parent, base.parent.parent):
@@ -56,9 +55,7 @@ def _resolve_app_root() -> Path:
 
     for candidate in [
         Path("D:/VIBECODE/DuzkBrowser"),
-        Path("D:/VIBECODE/CloakBrowserApp"),
         Path("D:/DuzkBrowser"),
-        Path("D:/CloakBrowserApp"),
     ]:
         if candidate.exists():
             return candidate
@@ -67,26 +64,13 @@ def _resolve_app_root() -> Path:
 
 
 def _resolve_cache_root(app_root: Path) -> Path:
-    for env_name in ("DUZK_CACHE_DIR", "CLOAKBROWSER_CACHE_DIR"):
-        env_cache = os.environ.get(env_name)
-        if env_cache and Path(env_cache).exists():
-            return Path(env_cache).resolve()
+    env_cache = os.environ.get("DUZK_CACHE_DIR")
+    if env_cache and Path(env_cache).exists():
+        return Path(env_cache).resolve()
     for candidate in duzk_engine.default_cache_roots(app_root):
         if candidate.exists():
             return candidate
     return app_root / "engines"
-
-
-def _resolve_cloak_source(app_root: Path) -> Path:
-    for candidate in [
-        app_root / "archive" / "cloakbrowser-upstream",
-        app_root.parent / "CloakBrowser",
-        Path("D:/VIBECODE/CloakBrowser"),
-        Path("D:/CloakBrowser"),
-    ]:
-        if candidate.exists():
-            return candidate
-    return app_root / "archive" / "cloakbrowser-upstream"
 
 
 APP_ROOT = _resolve_app_root()
@@ -151,7 +135,6 @@ def _merge_creator_bookmarks() -> None:
 _merge_creator_bookmarks()
 
 os.environ["DUZK_CACHE_DIR"] = str(CACHE_ROOT)
-os.environ["CLOAKBROWSER_CACHE_DIR"] = str(CACHE_ROOT)
 
 
 COUNTRY_LOCALE = {
@@ -2234,7 +2217,7 @@ def fingerprint_consistency_report(profiles: list[dict], proxies: list[dict]) ->
     }
 
 
-def tile_cloak_windows(max_windows: int = 20) -> dict:
+def tile_browser_windows(max_windows: int = 20) -> dict:
     """Tile visible DuzkBrowser top-level windows on the current Windows desktop."""
     if os.name != "nt":
         return {"count": 0, "error": "Tính năng xếp lưới chỉ hỗ trợ Windows."}
@@ -2272,7 +2255,7 @@ def tile_cloak_windows(max_windows: int = 20) -> dict:
             str(p).replace("/", "\\").casefold()
             for p in [CACHE_ROOT, *duzk_engine.default_cache_roots(APP_ROOT)]
         ]
-        if any(m in executable for m in cache_markers) or "duzkbrowser" in executable or "cloakbrowser" in executable or "fingerprint-chromium" in executable:
+        if any(m in executable for m in cache_markers) or "duzkbrowser" in executable or "fingerprint-chromium" in executable:
             handles.append(hwnd)
         return len(handles) < max(1, min(int(max_windows), 20))
 
@@ -2860,7 +2843,7 @@ def backup_profiles_batch(profiles: list[dict], password: str, on_result=None) -
 
 
 def resolve_browser_binary(info: dict | None = None) -> dict:
-    """Resolve active keyless browser binary via duzk_engine (zero cloakbrowser SDK)."""
+    """Resolve active keyless browser binary via duzk_engine."""
     roots = [CACHE_ROOT, *[r for r in duzk_engine.default_cache_roots(APP_ROOT) if r != CACHE_ROOT]]
     return duzk_engine.resolve_browser_binary(info, cache_roots=roots)
 
