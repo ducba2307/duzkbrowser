@@ -2,6 +2,7 @@
 
 ## Chưa phát hành
 
+- **Sửa lỗi**: Affiliate Clipper để trống điểm đánh giá khi không đọc được, không còn tự điền 4.8 sao.
 - **DuzkEngine**: Trên lõi fingerprint-chromium, trang web không còn đọc được biến mang tên app (`__duzkEngineRuntimeApplied`).
 - **Đổi tên**: Thay nốt tên cũ CloakBrowser bằng DuzkBrowser trong mã nguồn, log, tài liệu và địa chỉ MCP (`duzk://…`). Địa chỉ `cloak://…` cũ vẫn đọc được; hồ sơ và backup cũ không đổi.
 - **Đổi tên**: Bỏ các biến `CLOAKBROWSER_APP_DIR`, `CLOAKBROWSER_CACHE_DIR`, `CLOAKBROWSER_BINARY_PATH` và các thư mục `CloakBrowserApp`, `CloakBrowserData`. Dùng `DUZK_APP_DIR`, `DUZK_CACHE_DIR`, `DUZK_BINARY_PATH`.
