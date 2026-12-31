@@ -3,225 +3,99 @@
 <head>
   <meta charset="UTF-8" />
   <title>DuzkBrowser Affiliate Clipper</title>
-  <style>
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      width: 420px;
-      min-height: 450px;
-      background: #0f172a;
-      color: #f8fafc;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 12px;
-      padding: 12px;
-    }
-    .header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      border-bottom: 1px solid #1e293b;
-      padding-bottom: 8px;
-      margin-bottom: 9px;
-    }
-    .brand { font-weight: 800; font-size: 14px; display: flex; align-items: center; gap: 6px; }
-    .pill {
-      padding: 2px 8px;
-      border-radius: 999px;
-      font-size: 10px;
-      font-weight: 700;
-      background: #1e293b;
-      color: #94a3b8;
-    }
-    .pill.ok { background: rgba(16,185,129,0.18); color: #34d399; border: 1px solid rgba(16,185,129,0.4); }
-    .pill.err { background: rgba(244,63,94,0.18); color: #fda4af; border: 1px solid rgba(244,63,94,0.4); }
-    .tabs {
-      display: flex;
-      gap: 6px;
-      margin-bottom: 9px;
-    }
-    .tab-btn {
-      flex: 1;
-      padding: 7px 10px;
-      border-radius: 8px;
-      border: 1px solid #334155;
-      background: #1e293b;
-      color: #cbd5e1;
-      font-size: 11px;
-      font-weight: 700;
-      cursor: pointer;
-    }
-    .tab-btn.active {
-      background: #4f46e5;
-      border-color: #6366f1;
-      color: #ffffff;
-    }
-    .card {
-      background: #1e293b;
-      border: 1px solid #334155;
-      border-radius: 10px;
-      padding: 9px;
-      margin-bottom: 9px;
-    }
-    label { display: block; color: #94a3b8; font-size: 11px; margin-bottom: 3px; }
-    input[type="text"], input[type="password"], select, textarea {
-      width: 100%;
-      background: #0f172a;
-      border: 1px solid #334155;
-      color: #f8fafc;
-      border-radius: 6px;
-      padding: 6px 8px;
-      font-size: 11px;
-      font-family: inherit;
-    }
-    textarea { resize: vertical; min-height: 44px; }
-    .row { display: flex; gap: 6px; align-items: center; }
-    .row > * { flex: 1; }
-    .btn {
-      padding: 7px 10px;
-      border-radius: 7px;
-      border: none;
-      font-size: 11px;
-      font-weight: 700;
-      cursor: pointer;
-      background: #4f46e5;
-      color: #fff;
-    }
-    .btn:hover { background: #4338ca; }
-    .btn-ghost { background: #334155; color: #e2e8f0; }
-    .btn-green { background: #059669; }
-    .btn-green:hover { background: #047857; }
-    .items-list { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
-    .prod-row {
-      display: flex;
-      gap: 8px;
-      background: #0f172a;
-      border: 1px solid #334155;
-      border-radius: 8px;
-      padding: 6px;
-      align-items: flex-start;
-    }
-    .prod-row img { width: 44px; height: 44px; object-fit: cover; border-radius: 6px; background: #1e293b; flex-shrink: 0; }
-    .prod-meta { flex: 1; min-width: 0; }
-    .prod-title { font-weight: 600; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .prod-sub { font-size: 10px; color: #94a3b8; margin-top: 2px; word-break: break-word; }
-    .shortlink-input { margin-top: 4px; font-size: 10px !important; padding: 3px 6px !important; }
-    .status-box {
-      padding: 7px 9px;
-      border-radius: 8px;
-      font-size: 11px;
-      margin-top: 8px;
-      background: #0f172a;
-      border: 1px solid #334155;
-      color: #cbd5e1;
-      display: none;
-    }
-    .divider {
-      border-top: 1px solid #334155;
-      margin: 8px 0;
-    }
-  </style>
+  <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
-  <div class="header">
-    <div class="brand">⚡ DuzkBrowser Affiliate Clipper</div>
-    <div style="display:flex;gap:6px;align-items:center;">
-      <span id="conn-pill" class="pill">Chưa kết nối</span>
-      <button id="toggle-settings" class="btn btn-ghost" style="padding:4px 7px;" title="Cài đặt &amp; Ghép đôi">⚙️</button>
-    </div>
-  </div>
+  <header class="top">
+    <img src="icons/logo.svg" alt="" />
+    <h1>Affiliate Clipper</h1>
+    <span id="conn-pill" class="pill" role="status">Đang kết nối</span>
+    <button id="toggle-settings" class="icon-btn" type="button" title="Cài đặt và ghép đôi" aria-label="Mở cài đặt" aria-expanded="false" aria-controls="settings-panel"><span class="i i-settings" aria-hidden="true"></span></button>
+  </header>
 
-  <div id="settings-panel" class="card" style="display:none;">
-    <div style="margin-bottom:6px;">
-      <label>Ghép đôi nhanh bằng mã PIN 6 số (từ DuzkBrowser &gt; Local API)</label>
-      <div class="row">
-        <input id="pairing-pin" type="text" maxlength="6" placeholder="Nhập PIN 6 số (VD: 482910)" />
-        <button id="pair-pin-btn" class="btn btn-green" style="flex:0 0 auto;">Ghép đôi PIN</button>
-      </div>
+  <section id="settings-panel" class="settings" hidden>
+    <div class="settings-head">
+      <button id="close-settings" class="icon-btn" type="button" aria-label="Quay lại"><span class="i i-arrow-left" aria-hidden="true"></span></button>
+      <h2>Kết nối với DuzkBrowser</h2>
     </div>
 
-    <div style="margin-bottom:6px;">
-      <label>Hoặc dán JSON ghép đôi</label>
-      <textarea id="pairing-json" placeholder='{"hubUrl":"http://127.0.0.1:19995","extensionToken":"..."}'></textarea>
-      <div style="display:flex;justify-content:flex-end;margin-top:4px;">
-        <button id="import-pairing-json-btn" class="btn btn-ghost">Nhập JSON ghép đôi</button>
-      </div>
-    </div>
-
-    <div class="divider"></div>
-
-    <div style="margin-bottom:6px;">
-      <label>DuzkBrowser Local API URL</label>
-      <input id="hub-url" type="text" placeholder="http://127.0.0.1:19995" />
-    </div>
-    <div style="margin-bottom:6px;">
-      <label>Bearer Token (tự điền khi ghép đôi hoặc dán thủ công)</label>
-      <input id="ext-token" type="password" placeholder="Dán Bearer Token..." />
-    </div>
-    <div class="row">
+    <div class="group">
       <div>
-        <label>UTM / SubID mặc định</label>
-        <input id="sub-id" type="text" placeholder="VD: tiktok_reel_01" />
+        <label for="pairing-pin">Mã PIN 6 số</label>
+        <div class="row">
+          <input id="pairing-pin" class="grow" type="text" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="000000" aria-describedby="pin-hint" />
+          <button id="pair-pin-btn" class="btn primary" type="button">Ghép đôi</button>
+        </div>
+        <p id="pin-hint" class="hint" style="margin-top:6px">Mở DuzkBrowser, vào mục Local API để lấy mã.</p>
       </div>
-      <div style="flex:0 0 auto; align-self:flex-end;">
-        <button id="save-settings" class="btn btn-green">Lưu &amp; Test</button>
-      </div>
-    </div>
-  </div>
-
-  <div class="tabs">
-    <button id="tab-basket-btn" class="tab-btn active" type="button">📦 Giỏ đã quét (<span id="item-count">0</span>)</button>
-    <button id="tab-hub-btn" class="tab-btn" type="button">☁️ Đã lưu trên Hub</button>
-  </div>
-
-  <div id="view-basket">
-    <div class="card">
-      <div class="row">
-        <button id="scan-page-btn" class="btn">🔍 Quét SP Trang Hiện Tại</button>
-        <button id="clear-basket-btn" class="btn btn-ghost" style="flex:0 0 auto;">Xoá giỏ</button>
-      </div>
+      <details>
+        <summary>Dùng chuỗi JSON thay cho mã PIN</summary>
+        <label for="pairing-json">Chuỗi JSON ghép đôi</label>
+        <textarea id="pairing-json" spellcheck="false" placeholder='{"hubUrl":"http://127.0.0.1:19995","extensionToken":"..."}'></textarea>
+        <button id="import-pairing-json-btn" class="btn" type="button">Nhập JSON</button>
+      </details>
     </div>
 
-    <div class="card">
+    <div class="group">
+      <div>
+        <label for="sub-id">SubID mặc định (không bắt buộc)</label>
+        <input id="sub-id" type="text" placeholder="Ví dụ: tiktok_reel_01" />
+      </div>
+      <div>
+        <label for="hub-url">Địa chỉ DuzkBrowser</label>
+        <input id="hub-url" type="text" spellcheck="false" placeholder="http://127.0.0.1:19995" />
+      </div>
+      <div>
+        <label for="ext-token">Mã truy cập</label>
+        <input id="ext-token" type="password" autocomplete="off" placeholder="Tự điền sau khi ghép đôi" />
+      </div>
+      <button id="save-settings" class="btn" type="button">Lưu và kiểm tra kết nối</button>
+    </div>
+  </section>
+
+  <main id="main-view" class="view">
+    <div class="tabs" role="tablist">
+      <button id="tab-basket-btn" class="tab-btn active" type="button" role="tab" aria-selected="true" aria-controls="view-basket">Giỏ sản phẩm <span id="item-count" class="count" data-zero>0</span></button>
+      <button id="tab-hub-btn" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="view-hub">Đã lưu trên Hub</button>
+    </div>
+
+    <div id="view-basket" class="view" role="tabpanel" aria-labelledby="tab-basket-btn">
+      <div class="bar">
+        <button id="scan-page-btn" class="btn" type="button"><span class="i i-scan-line" aria-hidden="true"></span>Quét trang đang mở</button>
+        <button id="clear-basket-btn" class="icon-btn danger" type="button" title="Xoá giỏ" aria-label="Xoá giỏ"><span class="i i-trash-2" aria-hidden="true"></span></button>
+      </div>
       <div id="items-list" class="items-list"></div>
-    </div>
-
-    <div class="card">
-      <div class="row" style="margin-bottom:6px;">
-        <div>
-          <label>Ngách áp dụng</label>
-          <select id="niche-select"></select>
+      <div class="foot">
+        <div class="row">
+          <div>
+            <label for="niche-select">Ngách</label>
+            <select id="niche-select"></select>
+          </div>
+          <div>
+            <label for="mode-select">Lưu gồm</label>
+            <select id="mode-select">
+              <option value="create_job">Link và mẫu nội dung</option>
+              <option value="save_only">Chỉ link affiliate</option>
+            </select>
+          </div>
         </div>
-        <div>
-          <label>Chế độ lưu vào DuzkBrowser</label>
-          <select id="mode-select">
-            <option value="create_job">Lưu Link Affiliate + Mẫu Content</option>
-            <option value="save_only">Chỉ lưu Link Affiliate</option>
-          </select>
-        </div>
+        <button id="send-hub-btn" class="btn primary wide" type="button"><span class="i i-save" aria-hidden="true"></span><span id="send-hub-label">Lưu vào DuzkBrowser</span></button>
       </div>
-      <button id="send-hub-btn" class="btn btn-green" style="width:100%;padding:9px;font-size:12px;">
-        🚀 Lưu vào Kho Affiliate DuzkBrowser
-      </button>
     </div>
-  </div>
 
-  <div id="view-hub" style="display:none;">
-    <div class="card">
-      <div class="row">
-        <input id="hub-search" type="text" placeholder="Tìm theo tên hoặc mạng (Shopee, TikTok Shop)..." />
-        <button id="refresh-hub-btn" class="btn" style="flex:0 0 auto;">🔄 Tải từ Hub</button>
+    <div id="view-hub" class="view" role="tabpanel" aria-labelledby="tab-hub-btn" hidden>
+      <div class="bar">
+        <input id="hub-search" type="search" placeholder="Tìm theo tên hoặc sàn" aria-label="Tìm link đã lưu" />
+        <button id="refresh-hub-btn" class="icon-btn" type="button" title="Tải lại danh sách" aria-label="Tải lại danh sách"><span class="i i-refresh-cw" aria-hidden="true"></span></button>
       </div>
+      <div class="list-head"><span><span id="hub-count">0</span> link affiliate</span></div>
+      <div id="hub-links-list" class="items-list"></div>
     </div>
-    <div class="card">
-      <div class="row" style="margin-bottom:6px;">
-        <strong style="font-size:12px;">☁️ Link Affiliate đã lưu (<span id="hub-count">0</span>)</strong>
-      </div>
-      <div id="hub-links-list" class="items-list" style="max-height:270px;"></div>
-    </div>
-  </div>
+  </main>
 
-  <div id="status-box" class="status-box"></div>
+  <div id="status-box" class="status-box" role="status" hidden></div>
   <script src="niche_matcher.js"></script>
+  <script src="popup_ui.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

@@ -16,6 +16,9 @@
     isShopeePdp: location.hostname === "shopee.vn"
   };
 
+  // Chữ trên nút của extension, bỏ qua khi đọc tên sản phẩm từ thẻ.
+  var OWN_LABELS = ["Lưu vào kho", "Đang lấy link", "Đang gửi", "Đã lưu", "Thử lại"];
+
   function parseVndPrice(rawText) {
     if (rawText == null) return null;
     if (typeof rawText === "number") return rawText;
@@ -87,10 +90,19 @@
     return out;
   }
 
-  function updateStatusBanner(text) {
+  function updateStatusBanner(text, kind) {
     var el = document.getElementById("ac-status-line");
     if (!el) return;
+    el.setAttribute("data-kind", kind || "");
     el.textContent = String(text || "");
+  }
+
+  // state: "" | busy | error | sent. Biểu tượng và màu nút nằm trong content_style.css.
+  function setBtnState(btn, stateName, text) {
+    if (!btn) return;
+    btn.setAttribute("data-ac-state", stateName);
+    btn.classList.toggle("ac-btn-sent", stateName === "sent");
+    btn.textContent = text;
   }
 
   function findOfferCardContainer(btn) {
@@ -243,6 +255,7 @@
           line !== "Lấy link" &&
           line.indexOf("Làm Ngay") === -1 &&
           line.indexOf("Gửi Hub") === -1 &&
+          OWN_LABELS.indexOf(line) === -1 &&
           line.indexOf("HOA HỒNG") === -1
         ) {
           title = line;
@@ -397,16 +410,16 @@
 
   function sendItemsOneClick(items, triggerBtn) {
     if (!items || !items.length) {
-      updateStatusBanner("Hãy tích vào checkbox trên sản phẩm (hoặc bấm Làm Ngay) trước.");
+      updateStatusBanner("Tích chọn ít nhất một sản phẩm, hoặc bấm Lưu vào kho ngay trên sản phẩm.", "err");
       return;
     }
     if (triggerBtn && triggerBtn.dataset.acSending === "1") return;
     if (triggerBtn) {
       triggerBtn.dataset.acSending = "1";
       triggerBtn.disabled = true;
-      triggerBtn.textContent = "⏳ Đang xử lý...";
+      setBtnState(triggerBtn, "busy", "Đang gửi");
     }
-    updateStatusBanner("Đang lưu " + items.length + " sản phẩm vào DuzkBrowser...");
+    updateStatusBanner("Đang lưu " + items.length + " sản phẩm vào DuzkBrowser");
     chrome.runtime.sendMessage({
       type: "EXT_INGEST_ITEMS",
       mode: "create_job",
@@ -417,16 +430,17 @@
         triggerBtn.disabled = false;
       }
       if (chrome.runtime.lastError || !resp || !resp.ok) {
-        if (triggerBtn) triggerBtn.textContent = "⚠️ Thử lại";
+        setBtnState(triggerBtn, "error", "Thử lại");
+        if (triggerBtn && triggerBtn.id === "ac-send-batch") triggerBtn.dataset.acDoneKey = selectionKey(items);
         var errMsg = (resp && resp.error) || (chrome.runtime.lastError && chrome.runtime.lastError.message) || "Không kết nối được DuzkBrowser API (127.0.0.1:19995).";
-        updateStatusBanner("❌ " + errMsg);
+        updateStatusBanner(errMsg, "err");
         return;
       }
       if (triggerBtn) {
-        triggerBtn.classList.add("ac-btn-sent");
-        triggerBtn.textContent = "✓ Đã lưu";
+        setBtnState(triggerBtn, "sent", "Đã lưu");
+        if (triggerBtn.id === "ac-send-batch") triggerBtn.dataset.acDoneKey = selectionKey(items);
       }
-      updateStatusBanner("✔ Đã lưu " + (resp.saved_count || items.length) + " sản phẩm vào Kho Affiliate DuzkBrowser!");
+      updateStatusBanner("Đã lưu " + (resp.saved_count || items.length) + " sản phẩm vào kho affiliate của DuzkBrowser.", "ok");
     });
   }
 
@@ -447,7 +461,7 @@
       var sendBtn = document.createElement("button");
       sendBtn.type = "button";
       sendBtn.className = "ac-btn";
-      sendBtn.textContent = "⚡ Làm Ngay";
+      sendBtn.textContent = "Lưu vào kho";
 
       var item = extractOfferCardData(card);
       card.dataset.acItemId = item.external_id;
@@ -457,7 +471,7 @@
         ev.preventDefault();
         ev.stopPropagation();
         if (sendBtn.dataset.acSending === "1") return;
-        sendBtn.textContent = "🔗 Lấy link...";
+        setBtnState(sendBtn, "busy", "Đang lấy link");
         var latest = extractOfferCardData(card);
         autoAcquireShortlinkForCard(card, latest).then(function (readyItem) {
           sendItemsOneClick([readyItem], sendBtn);
@@ -557,7 +571,7 @@
     var badge = document.getElementById("ac-pdp-counts");
     if (!badge) return;
     var cur = extractCurrentShopeePdp();
-    badge.textContent = cur.image_urls.length + " ảnh · " + cur.video_urls.length + " video";
+    badge.textContent = cur.image_urls.length + " ảnh, " + cur.video_urls.length + " video";
   }
 
   function _el(tag, attrs, text) {
@@ -565,7 +579,6 @@
     if (attrs) {
       Object.keys(attrs).forEach(function (k) {
         if (k === "className") node.className = attrs[k];
-        else if (k === "style") node.setAttribute("style", attrs[k]);
         else node.setAttribute(k, attrs[k]);
       });
     }
@@ -573,27 +586,80 @@
     return node;
   }
 
+  // Khung thanh nổi: tiêu đề, số đếm, nút thu gọn và phần thân.
+  function buildBar(title, countId, countText) {
+    var bar = _el("div", { id: "ac-floating-bar", role: "region", "aria-label": title });
+    var header = _el("div", { className: "ac-bar-header" });
+    header.appendChild(_el("span", { className: "ac-bar-title" }, title));
+    header.appendChild(_el("span", { id: countId, className: "ac-bar-count" }, countText));
+    var toggle = _el("button", { type: "button", className: "ac-bar-toggle" });
+    header.appendChild(toggle);
+    var body = _el("div", { className: "ac-bar-body" });
+    bar.appendChild(header);
+    bar.appendChild(body);
+
+    function setCollapsed(on) {
+      bar.className = on ? "ac-collapsed" : "";
+      toggle.setAttribute("aria-expanded", on ? "false" : "true");
+      toggle.setAttribute("aria-label", on ? "Mở rộng" : "Thu gọn");
+      toggle.title = on ? "Mở rộng" : "Thu gọn";
+    }
+    setCollapsed(false);
+    if (chrome.storage && chrome.storage.local && chrome.storage.local.get) {
+      chrome.storage.local.get(["ac_bar_collapsed"], function (data) {
+        if (data && data.ac_bar_collapsed) setCollapsed(true);
+      });
+    }
+    toggle.addEventListener("click", function () {
+      var next = bar.className !== "ac-collapsed";
+      setCollapsed(next);
+      chrome.storage.local.set({ ac_bar_collapsed: next });
+    });
+    return { bar: bar, body: body };
+  }
+
+  function buildFilterRow() {
+    function field(label, attrs) {
+      var wrap = _el("label", { className: "ac-field" }, label);
+      var input = _el("input", attrs);
+      wrap.appendChild(input);
+      return { wrap: wrap, input: input };
+    }
+    var comm = field("Hoa hồng từ (%)", { id: "ac-min-comm", type: "number", min: "0", max: "100", value: "0" });
+    var sales = field("Đã bán từ", { id: "ac-min-sales", type: "number", min: "0", value: "0" });
+    var row = _el("div", { className: "ac-filter-row" });
+    row.appendChild(comm.wrap);
+    row.appendChild(sales.wrap);
+    return { row: row, minComm: comm.input, minSales: sales.input };
+  }
+
+  function buildCheck(id, label, checked) {
+    var wrap = _el("label", { className: "ac-check" });
+    var input = _el("input", { id: id, type: "checkbox" });
+    input.checked = !!checked;
+    wrap.appendChild(input);
+    wrap.appendChild(_el("span", null, label));
+    return { wrap: wrap, input: input };
+  }
+
+  function batchLabel(n) {
+    return n ? "Lưu SP đã tích (" + n + ")" : "Lưu SP đã tích";
+  }
+
   function mountFloatingBar() {
     if (document.getElementById("ac-floating-bar")) return;
-    var bar = _el("div", { id: "ac-floating-bar" });
 
     if (state.isShopeePdp) {
-      var hdr = _el("div", { className: "ac-bar-header" });
-      hdr.appendChild(_el("span", null, "⚡ DuzkBrowser Affiliate Clipper"));
-      hdr.appendChild(_el("span", { id: "ac-pdp-counts", style: "color:#34d399;font-size:11px;" }, "0 ảnh · 0 video"));
-      var btnRow = _el("div", { className: "ac-filter-row" });
+      var pdp = buildBar("Lưu vào DuzkBrowser", "ac-pdp-counts", "0 ảnh, 0 video");
       var sendBtn = _el("button", {
         id: "ac-pdp-send-btn",
         type: "button",
-        className: "ac-btn",
-        style: "width:100%;justify-content:center;padding:8px;background:#059669;border-color:#10b981;"
-      }, "💾 Lưu SP vào DuzkBrowser");
-      btnRow.appendChild(sendBtn);
-      var statusLine = _el("div", { id: "ac-status-line", className: "ac-bar-status" }, "Bấm để trích xuất & lưu link sản phẩm vào Kho Affiliate.");
-      bar.appendChild(hdr);
-      bar.appendChild(btnRow);
-      bar.appendChild(statusLine);
-      document.body.appendChild(bar);
+        className: "ac-btn ac-btn-block",
+        "data-ac-icon": "save"
+      }, "Lưu sản phẩm này");
+      pdp.body.appendChild(sendBtn);
+      pdp.body.appendChild(_el("div", { id: "ac-status-line", className: "ac-bar-status", role: "status" }, "Lưu link, ảnh và video của sản phẩm vào kho affiliate."));
+      document.body.appendChild(pdp.bar);
       refreshShopeePdpBadge();
 
       sendBtn.addEventListener("click", function () {
@@ -603,54 +669,33 @@
       return;
     }
 
-    var hdr2 = _el("div", { className: "ac-bar-header" });
-    hdr2.appendChild(_el("span", null, "⚡ Lưu Sản Phẩm Sang DuzkBrowser"));
-    hdr2.appendChild(_el("span", { id: "ac-selected-count", style: "color:#34d399;font-size:11px;" }, "0 đã tích"));
-
-    var fRow = _el("div", { className: "ac-filter-row" });
-    var l1 = _el("label", null, "HH≥");
-    var minCommInp = _el("input", { id: "ac-min-comm", type: "number", min: "0", max: "100", value: "0" });
-    l1.appendChild(minCommInp);
-    l1.appendChild(document.createTextNode("%"));
-    var l2 = _el("label", null, "Bán≥");
-    var minSalesInp = _el("input", { id: "ac-min-sales", type: "number", min: "0", value: "0" });
-    l2.appendChild(minSalesInp);
-    var l3 = _el("label");
-    var onlyXtraInp = _el("input", { id: "ac-only-xtra", type: "checkbox" });
-    l3.appendChild(onlyXtraInp);
-    l3.appendChild(document.createTextNode(" Xtra/Mall"));
-    fRow.appendChild(l1);
-    fRow.appendChild(l2);
-    fRow.appendChild(l3);
-
-    var sendRow = _el("div", { className: "ac-filter-row" });
+    var ui = buildBar("Lưu vào DuzkBrowser", "ac-selected-count", "0 đã tích");
+    var filters = buildFilterRow();
+    var onlyXtra = buildCheck("ac-only-xtra", "Chỉ hiện Xtra hoặc Mall", false);
     var batchBtn = _el("button", {
       id: "ac-send-batch",
       type: "button",
-      className: "ac-btn",
-      style: "width:100%;justify-content:center;padding:8px;font-size:12px;background:#059669;border-color:#10b981;"
-    }, "💾 Lưu SP đã tích (0 SP)");
-    sendRow.appendChild(batchBtn);
-    var status2 = _el("div", { id: "ac-status-line", className: "ac-bar-status" }, "Tích chọn sản phẩm rồi bấm Lưu sang DuzkBrowser.");
-
-    bar.appendChild(hdr2);
-    bar.appendChild(fRow);
-    bar.appendChild(sendRow);
-    bar.appendChild(status2);
-    document.body.appendChild(bar);
+      className: "ac-btn ac-btn-block",
+      "data-ac-icon": "save"
+    }, batchLabel(0));
+    ui.body.appendChild(filters.row);
+    ui.body.appendChild(onlyXtra.wrap);
+    ui.body.appendChild(batchBtn);
+    ui.body.appendChild(_el("div", { id: "ac-status-line", className: "ac-bar-status", role: "status" }, "Tích chọn sản phẩm trên trang rồi bấm nút lưu."));
+    document.body.appendChild(ui.bar);
 
     function rerunFilter() {
-      state.filter.minCommPct = Number(minCommInp.value || 0);
-      state.filter.minSales = Number(minSalesInp.value || 0);
-      state.filter.onlyXtraOrMall = !!onlyXtraInp.checked;
+      state.filter.minCommPct = Number(filters.minComm.value || 0);
+      state.filter.minSales = Number(filters.minSales.value || 0);
+      state.filter.onlyXtraOrMall = !!onlyXtra.input.checked;
       document.querySelectorAll("[data-ac-item-id]").forEach(function (card) {
         applyCardFilter(card, extractOfferCardData(card));
       });
     }
 
-    minCommInp.addEventListener("input", rerunFilter);
-    minSalesInp.addEventListener("input", rerunFilter);
-    onlyXtraInp.addEventListener("change", rerunFilter);
+    filters.minComm.addEventListener("input", rerunFilter);
+    filters.minSales.addEventListener("input", rerunFilter);
+    onlyXtra.input.addEventListener("change", rerunFilter);
 
     batchBtn.addEventListener("click", function () {
       var selected = collectActiveSelection();
@@ -671,14 +716,26 @@
     }, true);
   }
 
+  function selectionKey(list) {
+    return list.map(function (it) { return it.external_id; }).sort().join(",");
+  }
+
   function updateFloatingCount() {
     if (state.isShopeePdp) return;
     var selected = collectActiveSelection();
     var countEl = document.getElementById("ac-selected-count");
     var btnEl = document.getElementById("ac-send-batch");
-    if (countEl) countEl.textContent = selected.length + " đã tích";
-    if (btnEl && !btnEl.classList.contains("ac-btn-sent")) {
-      btnEl.textContent = "💾 Lưu SP đã tích (" + selected.length + " SP)";
+    var countText = selected.length + " đã tích";
+    // Chỉ ghi khi chữ thay đổi, vì mỗi lần ghi lại kích hoạt MutationObserver.
+    if (countEl && countEl.textContent !== countText) countEl.textContent = countText;
+    if (btnEl && btnEl.dataset.acSending !== "1") {
+      // Sau khi gửi xong, chọn sản phẩm khác thì nút sẵn sàng gửi tiếp.
+      var stale = btnEl.dataset.acDoneKey !== undefined && btnEl.dataset.acDoneKey !== selectionKey(selected);
+      var label = batchLabel(selected.length);
+      if (stale || (!btnEl.getAttribute("data-ac-state") && btnEl.textContent !== label)) {
+        delete btnEl.dataset.acDoneKey;
+        setBtnState(btnEl, "", label);
+      }
     }
     syncBasketToStorage(selected);
   }
