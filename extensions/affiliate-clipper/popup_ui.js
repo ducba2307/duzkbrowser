@@ -100,14 +100,27 @@
     }
   }
 
-  function emptyState(iconName, title, text, links) {
+  // steps: danh sách việc cần làm theo thứ tự, thay cho đoạn chữ khi người dùng mới bắt đầu.
+  function emptyState(iconName, title, text, links, steps) {
     var box = el("div", "empty");
     box.appendChild(icon(iconName));
     box.appendChild(el("strong", "", title));
-    box.appendChild(el("span", "", text));
+    if (text) box.appendChild(el("span", "", text));
+    if (steps && steps.length) {
+      var list = el("ol", "steps");
+      steps.forEach(function (s) { list.appendChild(el("li", "", s)); });
+      box.appendChild(list);
+    }
     if (links && links.length) {
       var row = el("div", "links");
       links.forEach(function (l) {
+        if (l.run) {
+          var b = el("button", "btn", l.label);
+          b.type = "button";
+          b.addEventListener("click", l.run);
+          row.appendChild(b);
+          return;
+        }
         var a = el("a", "", l.label);
         a.href = l.href;
         a.target = "_blank";

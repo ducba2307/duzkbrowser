@@ -99,15 +99,31 @@ function renderBasket() {
   listEl.textContent = "";
 
   if (!popupState.items.length) {
-    listEl.appendChild(UI.emptyState(
-      "package",
-      "Giỏ chưa có sản phẩm",
-      "Mở trang sản phẩm hoặc trang hoa hồng trên Shopee, Lazada, TikTok Shop rồi bấm Quét trang đang mở.",
-      [
-        { label: "Mở Shopee Affiliate", href: "https://affiliate.shopee.vn/offer/product_offer" },
-        { label: "Mở TikTok Affiliate", href: "https://affiliate.tiktok.com/" }
-      ]
-    ));
+    var paired = !!(popupState.settings && popupState.settings.extensionToken);
+    listEl.appendChild(popupState.offline && paired
+      ? UI.emptyState("info", "DuzkBrowser chưa mở", "", [
+          { label: "Thử lại", run: function () { loadConfigFromHub(); } },
+          { label: "Ghép đôi lại", run: function () { UI.toggleSettings(true); } }
+        ], [
+          "Mở DuzkBrowser trên máy này.",
+          "Quay lại đây và bấm Thử lại."
+        ])
+      : popupState.offline
+      ? UI.emptyState("link", "Ghép đôi với DuzkBrowser", "", [
+          { label: "Nhập mã PIN", run: function () { UI.toggleSettings(true); byId("pairing-pin").focus(); } }
+        ], [
+          "Mở DuzkBrowser trên máy này.",
+          "Vào mục Local API để lấy mã PIN 6 số.",
+          "Bấm nút dưới đây và nhập mã. Chỉ cần làm một lần."
+        ])
+      : UI.emptyState("package", "Lấy sản phẩm đầu tiên", "", [
+          { label: "Mở Shopee Affiliate", href: "https://affiliate.shopee.vn/offer/product_offer" },
+          { label: "Mở TikTok Affiliate", href: "https://affiliate.tiktok.com/" }
+        ], [
+          "Mở trang sản phẩm trên Shopee, Lazada hoặc TikTok Shop.",
+          "Mở lại cửa sổ này, bấm Quét trang đang mở.",
+          "Bấm Lưu vào DuzkBrowser."
+        ]));
     return;
   }
 
@@ -243,7 +259,10 @@ function loadConfigFromHub(onDone) {
       pill.textContent = "Chưa kết nối";
       if (resp && resp.settings) applySettingsToForm(resp.settings);
       populateDropdowns();
-      UI.showStatus(
+      popupState.offline = true;
+      if (!popupState.items.length) renderBasket();
+      // Giỏ trống thì phần hướng dẫn giữa cửa sổ đã nói đủ.
+      if (popupState.items.length || onDone) UI.showStatus(
         respError(resp, "Chưa kết nối được DuzkBrowser (127.0.0.1:19995). Kiểm tra DuzkBrowser đang mở."),
         "err",
         byId("settings-panel").hidden ? connectAction() : null
@@ -253,6 +272,10 @@ function loadConfigFromHub(onDone) {
 
     popupState.config = resp.config;
     applySettingsToForm(resp.settings);
+    if (popupState.offline) {
+      popupState.offline = false;
+      renderBasket();
+    }
 
     var n = resp.config.active_profiles || 0;
     pill.className = "pill ok";

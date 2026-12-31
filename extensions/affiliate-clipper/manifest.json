@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "DuzkBrowser Affiliate Clipper",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Lưu link sản phẩm & nội dung affiliate từ Shopee/Lazada/TikTok Shop vào DuzkBrowser Local API (127.0.0.1:19995) qua Pairing PIN hoặc Bearer Token.",
   "permissions": [
     "activeTab",

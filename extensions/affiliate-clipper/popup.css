@@ -167,7 +167,10 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:-
 .empty strong{color:var(--ink);font-size:14px;font-weight:600}
 .empty .i{width:28px;height:28px;color:var(--line-strong)}
 .empty a{color:var(--link);font-weight:600}
-.empty .links{display:flex;gap:16px;margin-top:4px}
+.empty .steps{margin:4px 0 0;padding:0;list-style:none;counter-reset:s;display:grid;gap:8px;text-align:left}
+.empty .steps li{counter-increment:s;display:flex;gap:9px;color:var(--ink)}
+.empty .steps li::before{content:counter(s);flex:none;width:20px;height:20px;border-radius:50%;background:#ffc931;color:#17223b;font-size:12px;font-weight:600;display:grid;place-items:center}
+.empty .links{align-items:center;display:flex;gap:16px;margin-top:4px}
 
 /* Thông báo */
 .status-box{flex:none;display:flex;align-items:flex-start;gap:8px;padding:9px 10px 9px 16px;border-top:1px solid var(--line);background:var(--soft);font-size:13px}
