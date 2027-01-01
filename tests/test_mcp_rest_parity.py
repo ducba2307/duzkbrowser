@@ -636,6 +636,38 @@ class TestMcp2026ResourcesPromptsSnapshotAndTools(unittest.TestCase):
             self.assertIn("duzkbrowser-http", written["mcpServers"])
 
 
+class TestMcpToolRiskHints(unittest.TestCase):
+    def setUp(self) -> None:
+        self.hints = {t["name"]: t.get("annotations") for t in mcp.McpStdioServer()._tools}
+
+    def test_every_tool_states_its_risk(self) -> None:
+        keys = {"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}
+        for name, hints in self.hints.items():
+            self.assertIsNotNone(hints, name)
+            self.assertEqual(set(hints), keys, name)
+            self.assertTrue(all(isinstance(v, bool) for v in hints.values()), name)
+            self.assertFalse(hints["readOnlyHint"] and hints["destructiveHint"], name)
+
+    def test_tools_that_delete_overwrite_or_publish_are_never_called_safe(self) -> None:
+        for name in (
+            "delete_profile", "update_profile", "set_cookies", "browser_eval_js", "browser_click_ref",
+            "browser_interact", "run_workflow", "run_campaign", "content_library", "affiliate_links",
+            "manage_campaigns", "manage_schedules", "clean_profile_caches", "diversify_fingerprints",
+            "install_mcp_config",
+        ):
+            self.assertTrue(self.hints[name]["destructiveHint"], name)
+
+    def test_only_pure_lookups_are_read_only(self) -> None:
+        self.assertEqual(
+            {name for name, h in self.hints.items() if h["readOnlyHint"]},
+            {
+                "health_check", "find_profiles", "get_profile_detail", "get_2fa_otp", "list_proxies",
+                "get_cookies", "browser_snapshot", "browser_extract_schema", "browser_wait_for_network_idle",
+                "list_warmup_presets", "get_async_task",
+            },
+        )
+
+
 class TestMcpRestParityAlignment(unittest.TestCase):
     def test_100_percent_tool_rest_parity_with_api_schema(self) -> None:
         tools = {t["name"]: t for t in mcp._tool_definitions()}

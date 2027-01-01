@@ -3649,6 +3649,90 @@ def _tool_definitions() -> list[dict[str, Any]]:
     ]
 
 
+# Risk hints let an MCP client ask the user before a tool deletes, overwrites or publishes.
+# A tool with several actions is labelled by its riskiest one. Anything not listed in
+# _READ_ONLY_TOOLS or _ADDITIVE_TOOLS counts as destructive, so a new tool starts out cautious.
+_READ_ONLY_TOOLS = frozenset(
+    {
+        "health_check",
+        "find_profiles",
+        "get_profile_detail",
+        "get_2fa_otp",
+        "list_proxies",
+        "get_cookies",
+        "browser_snapshot",
+        "browser_extract_schema",
+        "browser_wait_for_network_idle",
+        "list_warmup_presets",
+        "get_async_task",
+    }
+)
+_ADDITIVE_TOOLS = frozenset(
+    {
+        "scan_accounts",
+        "create_profile",
+        "clone_profile",
+        "create_proxy",
+        "test_proxy",
+        "start_profile",
+        "stop_profile",
+        "browser_navigate",
+        "browser_screenshot",
+        "prepare_social_post",
+        "export_campaign_report",
+        "collect_channel_metrics",
+        "get_channel_analytics",
+        "get_channel_insights",
+        "browser_macros",
+        "build_sticky_proxy",
+        "media_intake_ytdlp",
+        "browser_highlight_refs",
+        "browser_record_actions",
+        "run_cookie_robot",
+    }
+)
+_IDEMPOTENT_TOOLS = frozenset(
+    {
+        "scan_accounts",
+        "update_profile",
+        "test_proxy",
+        "start_profile",
+        "stop_profile",
+        "set_cookies",
+        "sync_profile_platforms",
+        "clean_profile_caches",
+        "browser_highlight_refs",
+        "install_mcp_config",
+    }
+)
+_OPEN_WORLD_TOOLS = frozenset(
+    {
+        "test_proxy",
+        "start_profile",
+        "run_workflow",
+        "check_account_health",
+        "prepare_social_post",
+        "run_campaign",
+        "collect_channel_metrics",
+        "get_channel_insights",
+        "media_intake_ytdlp",
+        "run_cookie_robot",
+        "manage_schedules",
+    }
+)
+
+
+def _tool_annotations(name: str) -> dict[str, bool]:
+    """Return the MCP risk hints for a tool."""
+    read_only = name in _READ_ONLY_TOOLS
+    return {
+        "readOnlyHint": read_only,
+        "destructiveHint": not read_only and name not in _ADDITIVE_TOOLS,
+        "idempotentHint": read_only or name in _IDEMPOTENT_TOOLS,
+        "openWorldHint": name in _OPEN_WORLD_TOOLS or name.startswith("browser_"),
+    }
+
+
 _TOOL_OUTPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     "health_check": {
         "type": "object",
@@ -4012,6 +4096,7 @@ class McpStdioServer:
             schema = _TOOL_OUTPUT_SCHEMAS.get(tool.get("name", ""))
             if schema is not None:
                 tool["outputSchema"] = schema
+            tool["annotations"] = _tool_annotations(tool["name"])
         self._tools = raw_tools
 
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
