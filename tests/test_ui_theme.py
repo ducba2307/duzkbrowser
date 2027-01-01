@@ -33,6 +33,9 @@ EXPECTED_PALETTE_KEYS = {
     "warning",
     "selection",
     "stripe",
+    "danger_fg",
+    "info",
+    "disabled_fg",
 }
 
 REQUIRED_TTK_STYLES = [
@@ -77,10 +80,27 @@ class PaletteAndModeTests(unittest.TestCase):
     def test_palettes_have_exact_tokens(self) -> None:
         self.assertEqual(set(ui_theme.DARK_PALETTE.keys()), EXPECTED_PALETTE_KEYS)
         self.assertEqual(set(ui_theme.LIGHT_PALETTE.keys()), EXPECTED_PALETTE_KEYS)
-        self.assertEqual(ui_theme.DARK_PALETTE["bg"], "#020617")
-        self.assertEqual(ui_theme.DARK_PALETTE["surface"], "#0E1223")
-        self.assertEqual(ui_theme.LIGHT_PALETTE["bg"], "#F5F8FC")
+        self.assertEqual(ui_theme.DARK_PALETTE["bg"], "#101218")
+        self.assertEqual(ui_theme.DARK_PALETTE["surface"], "#171A22")
+        self.assertEqual(ui_theme.LIGHT_PALETTE["bg"], "#F6F7FA")
         self.assertEqual(ui_theme.LIGHT_PALETTE["surface"], "#FFFFFF")
+
+    def test_text_is_readable_on_every_background(self) -> None:
+        def lum(color: str) -> float:
+            parts = [int(color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+            r, g, b = (c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in parts)
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+        def ratio(a: str, b: str) -> float:
+            hi, lo = sorted((lum(a), lum(b)), reverse=True)
+            return (hi + 0.05) / (lo + 0.05)
+
+        for mode, p in ui_theme.PALETTES.items():
+            for fg in ("fg", "muted_fg", "success", "warning", "danger_fg", "info"):
+                for bg in ("bg", "surface", "stripe", "muted", "selection"):
+                    self.assertGreaterEqual(ratio(p[fg], p[bg]), 4.5, f"{mode}: {fg} on {bg}")
+            for bg in ("accent", "accent_hover", "primary", "primary_hover", "danger", "danger_hover"):
+                self.assertGreaterEqual(ratio("#FFFFFF", p[bg]), 4.5, f"{mode}: white on {bg}")
 
     def test_default_mode_and_palette_copy(self) -> None:
         tm = ui_theme.ThemeManager()
@@ -88,7 +108,7 @@ class PaletteAndModeTests(unittest.TestCase):
         p = tm.palette
         self.assertEqual(p, ui_theme.DARK_PALETTE)
         p["bg"] = "#000000"
-        self.assertEqual(tm.palette["bg"], "#020617")
+        self.assertEqual(tm.palette["bg"], "#101218")
 
     def test_set_mode_and_invalid_mode(self) -> None:
         tm = ui_theme.ThemeManager(mode="light")
@@ -236,12 +256,12 @@ class TkinterThemeTests(unittest.TestCase):
             bg = style.lookup(style_name, "background")
             self.assertTrue(bg or style_name in ("TEntry", "TCombobox"), f"Missing style config for {style_name}")
 
-        self.assertEqual(style.lookup("Card.TFrame", "relief"), "solid")
+        self.assertEqual(style.lookup("Card.TFrame", "relief"), "raised")
         self.assertEqual(str(style.lookup("Card.TFrame", "borderwidth")), "1")
         self.assertEqual(style.lookup("Card.TFrame", "background").lower(), ui_theme.DARK_PALETTE["surface"].lower())
         self.assertEqual(style.lookup("Sidebar.TFrame", "background").lower(), ui_theme.DARK_PALETTE["sidebar"].lower())
         self.assertEqual(style.lookup("Accent.TButton", "background").lower(), ui_theme.DARK_PALETTE["accent"].lower())
-        self.assertEqual(style.lookup("Primary.TButton", "background").lower(), ui_theme.DARK_PALETTE["primary"].lower())
+        self.assertEqual(style.lookup("Primary.TButton", "background").lower(), ui_theme.DARK_PALETTE["selection"].lower())
         self.assertEqual(style.lookup("Danger.TButton", "background").lower(), ui_theme.DARK_PALETTE["danger"].lower())
 
         # Toggle to light mode and verify styles update cleanly.
@@ -251,13 +271,87 @@ class TkinterThemeTests(unittest.TestCase):
         self.assertEqual(style.lookup("Card.TFrame", "background").lower(), ui_theme.LIGHT_PALETTE["surface"].lower())
         self.assertEqual(style.lookup("Sidebar.TFrame", "background").lower(), ui_theme.LIGHT_PALETTE["sidebar"].lower())
 
+    def test_number_fields_and_group_boxes_follow_the_theme(self) -> None:
+        for mode, palette in ui_theme.PALETTES.items():
+            ui_theme.ThemeManager(mode=mode).apply(self.root)
+            style = ttk.Style(self.root)
+            self.assertEqual(style.lookup("TSpinbox", "fieldbackground"), palette["surface"])
+            self.assertEqual(style.lookup("TSpinbox", "foreground"), palette["fg"])
+            for name in ("TSpinbox", "TEntry"):
+                self.assertEqual(style.lookup(name, "background", ("readonly",)), palette["surface"])
+            for name in ("TLabelframe", "TLabelframe.Label", "TLabel", "TCheckbutton"):
+                self.assertEqual(style.lookup(name, "background"), palette["bg"], f"{mode} {name}")
+
+    def test_checkboxes_are_redrawn_for_each_theme(self) -> None:
+        if os.name != "nt":
+            self.skipTest("icon font ships with Windows")
+        box = ttk.Checkbutton(self.root, text="x")
+        box.pack()
+        for mode in ("dark", "light", "dark"):
+            ui_theme.ThemeManager(mode=mode).apply(self.root)
+            self.root.update()
+            self.assertIn(f"{mode}Check.indicator", str(ttk.Style(self.root).layout("TCheckbutton")))
+
+    def test_labels_and_choices_on_a_card_take_the_card_colour(self) -> None:
+        card = ttk.Frame(self.root, style="Card.TFrame")
+        on_card = [ttk.Label(card, text="a"), ttk.Checkbutton(card, text="b"), ttk.Radiobutton(card, text="c")]
+        outside = ttk.Checkbutton(self.root, text="d")
+        ui_theme.ThemeManager(mode="dark").theme_widget_tree(self.root)
+        self.assertEqual(
+            [str(w.cget("style")) for w in on_card], ["Card.TLabel", "Card.TCheckbutton", "Card.TRadiobutton"]
+        )
+        self.assertEqual(str(outside.cget("style")), "")
+
+    def test_text_boxes_use_a_themed_border(self) -> None:
+        for widget in (tk.Text(self.root), tk.Listbox(self.root)):
+            for mode, palette in ui_theme.PALETTES.items():
+                ui_theme.ThemeManager(mode=mode).theme_widget_tree(widget)
+                self.assertEqual(int(str(widget.cget("borderwidth"))), 0)
+                self.assertEqual(int(str(widget.cget("highlightthickness"))), 1)
+                self.assertEqual(str(widget.cget("highlightbackground")), palette["border"])
+
+    def test_closing_a_dialog_at_once_leaves_no_pending_resize(self) -> None:
+        self.root.update()
+        before = set(self.root.tk.splitlist(self.root.tk.call("after", "info")))
+        top = tk.Toplevel(self.root)
+        ui_theme.ThemeManager(mode="dark").theme_widget_tree(top)
+        top.destroy()
+        after = set(self.root.tk.splitlist(self.root.tk.call("after", "info")))
+        self.assertEqual(after - before, set())
+
+    def test_dialog_headings_line_up_with_their_cells(self) -> None:
+        tree = ttk.Treeview(self.root, columns=("name", "count"), show="headings")
+        tree.column("name", anchor="w")
+        tree.column("count", anchor="center")
+        ui_theme.ThemeManager(mode="dark").theme_widget_tree(tree)
+        self.assertEqual(str(tree.heading("name", "anchor")), "w")
+        self.assertEqual(str(tree.heading("count", "anchor")), "center")
+
+    def test_selected_tab_keeps_its_place(self) -> None:
+        ui_theme.ThemeManager(mode="dark").apply(self.root)
+        style = ttk.Style(self.root)
+        self.assertEqual(
+            str(style.lookup("TNotebook.Tab", "padding", ("selected",))),
+            str(style.lookup("TNotebook.Tab", "padding")),
+        )
+
+    def test_dialog_grows_when_its_content_does_not_fit(self) -> None:
+        top = tk.Toplevel(self.root)
+        top.geometry("200x80")
+        box = ttk.Frame(top, width=320, height=240)
+        box.pack()
+        ui_theme.ThemeManager(mode="dark").theme_widget_tree(top)
+        self.root.update()
+        self.assertGreaterEqual(top.winfo_width(), 320)
+        self.assertGreaterEqual(top.winfo_height(), 240)
+
     def test_configure_treeview_tags(self) -> None:
         tree = ttk.Treeview(self.root, columns=("name",), show="headings")
         tm = ui_theme.ThemeManager(mode="dark")
         tm.configure_treeview(tree)
 
         self.assertEqual(str(tree.tag_configure("running", "foreground")).lower(), ui_theme.DARK_PALETTE["success"].lower())
-        self.assertEqual(str(tree.tag_configure("proxy_error", "foreground")).lower(), ui_theme.DARK_PALETTE["danger"].lower())
+        self.assertEqual(str(tree.tag_configure("proxy_error", "foreground")).lower(), ui_theme.DARK_PALETTE["danger_fg"].lower())
         self.assertEqual(str(tree.tag_configure("attention", "foreground")).lower(), ui_theme.DARK_PALETTE["warning"].lower())
         self.assertEqual(str(tree.tag_configure("ready", "foreground")).lower(), ui_theme.DARK_PALETTE["fg"].lower())
         self.assertEqual(str(tree.tag_configure("even", "background")).lower(), ui_theme.DARK_PALETTE["surface"].lower())

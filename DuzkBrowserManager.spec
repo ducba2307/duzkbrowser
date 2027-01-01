@@ -22,6 +22,7 @@ hiddenimports = [
     'workflow_core',
     'ui_theme',
     'ui_components',
+    'ui_icons',
     'account_vault',
     'content_affiliate',
     'warmup_presets',

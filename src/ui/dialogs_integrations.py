@@ -132,7 +132,7 @@ class LocalAPIDialog(tk.Toplevel):
         ttk.Button(
             mcp_row,
             text="Sao chép MCP stdio (JSON)",
-            style="Accent.TButton",
+            style="Primary.TButton",
             command=self._copy_mcp_config,
         ).pack(side="left", padx=(8, 0))
 
@@ -196,7 +196,7 @@ class LocalAPIDialog(tk.Toplevel):
         self.pair_btn = ttk.Button(
             pair_row,
             text="Tạo mã ghép đôi Clipper (6 số)",
-            style="Accent.TButton",
+            style="Primary.TButton",
             command=self._generate_clipper_pair_code,
         )
         self.pair_btn.pack(side="left")
@@ -538,7 +538,7 @@ class ExtensionLibraryDialog(tk.Toplevel):
         self.cws_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
         self.cws_button = ttk.Button(
             cws_card,
-            text="⬇ Tải từ Chrome Store",
+            text="Tải từ Chrome Store",
             style="Primary.TButton",
             command=self._install_from_webstore,
         )
@@ -560,9 +560,9 @@ class ExtensionLibraryDialog(tk.Toplevel):
         left = ttk.LabelFrame(panes, text="Extensions trong thư viện", padding=10)
         left.pack(side="left", fill="both", expand=True, padx=(0, 8))
 
-        left_btns = ttk.Frame(left, style="Surface.TFrame")
+        left_btns = ttk.Frame(left)
         left_btns.pack(side="bottom", fill="x", pady=(8, 0))
-        ttk.Button(left_btns, text="Upload .zip / .crx", style="Accent.TButton", command=self._install_archive).pack(
+        ttk.Button(left_btns, text="Upload .zip / .crx", style="Primary.TButton", command=self._install_archive).pack(
             side="left"
         )
         ttk.Button(left_btns, text="＋ Thêm thư mục", command=self._install_folder).pack(side="left", padx=(6, 0))
@@ -570,7 +570,7 @@ class ExtensionLibraryDialog(tk.Toplevel):
             side="right"
         )
 
-        ext_wrap = ttk.Frame(left, style="Surface.TFrame")
+        ext_wrap = ttk.Frame(left)
         ext_wrap.pack(fill="both", expand=True)
         self.ext_tree = ttk.Treeview(
             ext_wrap, columns=("name", "version", "slug", "valid"), show="headings", selectmode="extended", height=8
@@ -592,7 +592,7 @@ class ExtensionLibraryDialog(tk.Toplevel):
         right = ttk.LabelFrame(panes, text="Hồ sơ mục tiêu", padding=10)
         right.pack(side="left", fill="both", expand=True)
 
-        right_btns = ttk.Frame(right, style="Surface.TFrame")
+        right_btns = ttk.Frame(right)
         right_btns.pack(side="bottom", fill="x", pady=(8, 0))
         ttk.Button(right_btns, text="Chọn tất cả hồ sơ", command=self._select_all_profiles).pack(side="left")
         self.mode_var = tk.StringVar(value="add")
@@ -607,7 +607,7 @@ class ExtensionLibraryDialog(tk.Toplevel):
             side="right"
         )
 
-        prof_wrap = ttk.Frame(right, style="Surface.TFrame")
+        prof_wrap = ttk.Frame(right)
         prof_wrap.pack(fill="both", expand=True)
         self.prof_tree = ttk.Treeview(
             prof_wrap, columns=("name", "count"), show="headings", selectmode="extended", height=8
@@ -827,10 +827,10 @@ class CloudSyncDialog(tk.Toplevel):
 
         btns = ttk.Frame(shell)
         btns.pack(side="bottom", fill="x", pady=(12, 0))
-        ttk.Button(btns, text="⬆ Đẩy Sync (Mã hóa E2E)", style="Accent.TButton", command=self._push_sync).pack(
+        ttk.Button(btns, text="Đẩy Sync (Mã hóa E2E)", style="Accent.TButton", command=self._push_sync).pack(
             side="left"
         )
-        ttk.Button(btns, text="⬇ Nhận Sync (Giải mã về máy)", style="Primary.TButton", command=self._pull_sync).pack(
+        ttk.Button(btns, text="Nhận Sync (Giải mã về máy)", style="Primary.TButton", command=self._pull_sync).pack(
             side="left", padx=(8, 0)
         )
         ttk.Button(btns, text="Đóng", command=self.destroy).pack(side="right")

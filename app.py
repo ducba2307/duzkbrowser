@@ -68,6 +68,7 @@ import synchronizer
 import team_core as team
 import video_studio
 import ui_components
+import ui_icons
 import ui_theme
 import warmup_presets
 import workflow_core
@@ -139,9 +140,9 @@ def _status_fg(kind: str, widget: tk.Misc | None = None) -> str:
     if kind in ("warning", "attention", "stale"):
         return p["warning"]
     if kind in ("critical", "blocked", "missing", "danger", "error"):
-        return p["danger"]
+        return p["danger_fg"]
     if kind in ("info", "primary"):
-        return "#60A5FA" if tm.mode == "dark" else p["primary"]
+        return p["info"]
     return p["muted_fg"]
 
 
@@ -1903,7 +1904,7 @@ class ProfileDialog(tk.Toplevel):
         )
         self._preset_combo.pack(side="left", fill="x", expand=True, padx=(0, 6))
         self._preset_combo.bind("<<ComboboxSelected>>", lambda _e: self._apply_selected_preset())
-        ttk.Button(pool_row, text="🎲 Smart Random", style="Primary.TButton", command=self._smart_random_device).pack(side="left")
+        ttk.Button(pool_row, text="Smart Random", style="Primary.TButton", command=self._smart_random_device).pack(side="left")
 
         ttk.Checkbutton(
             tab_fp,
@@ -2461,18 +2462,18 @@ class DefaultBookmarksDialog(tk.Toplevel):
         btn_box = ttk.Frame(form)
         btn_box.grid(row=0, column=2, rowspan=2, sticky="nsew", padx=(10, 0))
         ttk.Button(btn_box, text="＋ Thêm vào danh sách", style="Accent.TButton", command=self._add_item).pack(fill="x", pady=2)
-        ttk.Button(btn_box, text="✕ Xóa mục đã chọn", command=self._delete_selected).pack(fill="x", pady=2)
+        ttk.Button(btn_box, text="Xóa mục đã chọn", command=self._delete_selected).pack(fill="x", pady=2)
 
         preset_frame = ttk.Frame(shell)
         preset_frame.pack(fill="x", pady=(0, 12))
-        ttk.Button(preset_frame, text="↺ Khôi phục gợi ý ban đầu", command=self._reset_presets).pack(side="left")
+        ttk.Button(preset_frame, text="Khôi phục gợi ý ban đầu", command=self._reset_presets).pack(side="left")
 
         bottom = ttk.Frame(shell)
         bottom.pack(fill="x")
         ttk.Button(bottom, text="Đóng", command=self.destroy).pack(side="right")
         ttk.Button(
             bottom,
-            text="✔ Lưu & Áp dụng cho tất cả hồ sơ ngay",
+            text="Lưu & Áp dụng cho tất cả hồ sơ ngay",
             style="Accent.TButton",
             command=self._save_and_apply,
         ).pack(side="right", padx=(0, 8))
@@ -2767,7 +2768,7 @@ class ProxyManagerDialog(tk.Toplevel):
         ttk.Button(buttons, text="Nhập CSV", command=self._import_csv).pack(side="left", padx=(8, 0))
         ttk.Button(buttons, text="Nhập & Gán (1-1)", command=self._bulk_assign_1to1).pack(side="left", padx=(8, 0))
         ttk.Button(buttons, text="Xóa", command=self._delete).pack(side="left", padx=(8, 0))
-        ttk.Button(buttons, text="Đóng", command=self.destroy).pack(side="right")
+        ttk.Button(buttons, text="Đóng", command=self.destroy).pack(side="right", padx=(8, 0))
         self.status_var = tk.StringVar(value="Sẵn sàng")
         ttk.Label(shell, textvariable=self.status_var).pack(anchor="w", pady=(10, 0))
         self.progress = ttk.Progressbar(shell, mode="determinate", maximum=1, value=0)
@@ -3730,7 +3731,7 @@ class SafeWorkflowDialog(tk.Toplevel):
         ttk.Button(tpl_bar, text="Tải mẫu", command=self._load_selected_template).pack(side="left")
         ttk.Button(tpl_bar, text="Lưu thành mẫu", command=self._save_template).pack(side="left", padx=(6, 0))
         ttk.Button(tpl_bar, text="Xóa mẫu", command=self._delete_template).pack(side="left", padx=(6, 0))
-        ttk.Button(tpl_bar, text="⚡ Macro Tìm kiếm", command=self._insert_search_macro).pack(side="left", padx=(6, 0))
+        ttk.Button(tpl_bar, text="Macro Tìm kiếm", command=self._insert_search_macro).pack(side="left", padx=(6, 0))
         ttk.Button(tpl_bar, text="Nạp biến CSV/JSON", command=self._load_variables_file).pack(side="right")
 
         # Live CDP Recorder & Automation Scheduler bar
@@ -3738,20 +3739,20 @@ class SafeWorkflowDialog(tk.Toplevel):
         rec_bar.pack(fill="x", pady=(0, 6))
         self.record_start_btn = ttk.Button(
             rec_bar,
-            text="🔴 Ghi thao tác CDP",
+            text="Ghi thao tác CDP",
             command=self._start_cdp_recording,
         )
         self.record_start_btn.pack(side="left")
         self.record_stop_btn = ttk.Button(
             rec_bar,
-            text="⏹ Dừng & Nạp bước",
+            text="Dừng & Nạp bước",
             command=self._stop_cdp_recording,
             state="disabled",
         )
         self.record_stop_btn.pack(side="left", padx=(6, 0))
         self.schedule_btn = ttk.Button(
             rec_bar,
-            text="⏰ Lên lịch chạy",
+            text="Lên lịch chạy",
             command=self._open_schedule_dialog,
         )
         self.schedule_btn.pack(side="left", padx=(10, 0))
@@ -3795,7 +3796,7 @@ class SafeWorkflowDialog(tk.Toplevel):
         self.field2_entry = ttk.Entry(row1, textvariable=self.field2_var, width=22)
         self.field2_entry.pack(side="left", padx=(4, 8))
         ttk.Button(row1, text="＋ Thêm", command=self._add_builder_step).pack(side="left")
-        ttk.Button(row1, text="✎ Cập nhật bước chọn", command=self._update_selected_step).pack(side="left", padx=(6, 0))
+        ttk.Button(row1, text="Cập nhật bước chọn", command=self._update_selected_step).pack(side="left", padx=(6, 0))
 
         self.hint_var = tk.StringVar()
         ttk.Label(builder, textvariable=self.hint_var, style="Muted.TLabel").pack(anchor="w", pady=(6, 0))
@@ -3828,7 +3829,7 @@ class SafeWorkflowDialog(tk.Toplevel):
         ttk.Button(btn_row, text="↑ Lên", command=lambda: self._move_selected(-1)).pack(side="left")
         ttk.Button(btn_row, text="↓ Xuống", command=lambda: self._move_selected(1)).pack(side="left", padx=(6, 0))
         ttk.Button(btn_row, text="⧉ Nhân bản", command=self._duplicate_selected).pack(side="left", padx=(6, 0))
-        ttk.Button(btn_row, text="✕ Xóa bước", command=self._delete_selected).pack(side="left", padx=(6, 0))
+        ttk.Button(btn_row, text="Xóa bước", command=self._delete_selected).pack(side="left", padx=(6, 0))
         ttk.Button(btn_row, text="Xóa hết", command=self._clear_steps).pack(side="left", padx=(6, 0))
         self.raw_toggle_btn = ttk.Button(btn_row, text="Hiện JSON thô", command=self._toggle_raw_json)
         self.raw_toggle_btn.pack(side="right")
@@ -4247,7 +4248,7 @@ class SafeWorkflowDialog(tk.Toplevel):
         if not getattr(self.master, "closing", False) and self._recorder_thread and self._recorder_thread.is_alive():
             cnt = int(state.get("events_count") or 0)
             if state.get("attached"):
-                self.recording_var.set(f"🔴 Đang ghi CDP: đã bắt {cnt} thao tác…")
+                self.recording_var.set(f"Đang ghi CDP: đã bắt {cnt} thao tác…")
             try:
                 if self.winfo_exists():
                     self._recorder_poll_id = self.after(200, self._poll_recording_status)
@@ -4397,7 +4398,7 @@ class SafeWorkflowDialog(tk.Toplevel):
             except Exception as exc:
                 messagebox.showerror("Lịch không hợp lệ", str(exc), parent=modal)
                 return
-            self.recording_var.set(f"⏰ Đã lưu lịch “{saved['name']}” ({saved['trigger_type']})")
+            self.recording_var.set(f"Đã lưu lịch “{saved['name']}” ({saved['trigger_type']})")
             modal.destroy()
             messagebox.showinfo(
                 "Đã lưu lịch tự động",
@@ -4727,7 +4728,7 @@ class AuthenticatorDialog(tk.Toplevel):
         shell = ttk.Frame(self, padding=18)
         shell.pack(fill="both", expand=True)
 
-        ttk.Label(shell, text="🔐 2FA Authenticator (TOTP RFC 6238)", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(shell, text="2FA Authenticator (TOTP RFC 6238)", style="Section.TLabel").pack(anchor="w")
         ttk.Label(
             shell,
             text="Dán secret Base32, link otpauth://totp/... hoặc UID|Pass|2FA để xem mã 6 số trực tiếp, copy nhanh, hoặc gắn vào hồ sơ.",
@@ -4757,7 +4758,7 @@ class AuthenticatorDialog(tk.Toplevel):
             style="Card.TLabel",
             font=("Consolas", 18, "bold"),
         ).grid(row=1, column=1, sticky="w", pady=4)
-        ttk.Button(quick_card, text="Copy OTP", style="Accent.TButton", command=self._copy_quick_otp).grid(
+        ttk.Button(quick_card, text="Copy OTP", style="Primary.TButton", command=self._copy_quick_otp).grid(
             row=1, column=2, sticky="e", padx=(8, 0), pady=4
         )
         ttk.Label(quick_card, textvariable=self.live_rem_var, style="CardMuted.TLabel").grid(
@@ -4913,7 +4914,7 @@ class AuthenticatorDialog(tk.Toplevel):
             if not str(p.get("account_2fa_secret") or "").strip():
                 continue
             if p.get("pin_hash"):
-                otp_txt, rem_txt = "🔒 PIN khóa", "—"
+                otp_txt, rem_txt = "PIN khóa", "—"
             else:
                 secrets = account_vault.read_account_secrets(p, decrypt_fn=_safe_unprotect_secret)
                 sec = secrets.get("account_2fa_secret", "").strip()
@@ -5626,6 +5627,7 @@ class DuzkManager(tk.Tk):
         self.minsize(1040, 650)
         self.protocol("WM_DELETE_WINDOW", self._request_close)
         self._style()
+        ui_icons.set_window_icon(self, self.theme_manager.palette["accent"])
         self._build_ui()
         self._refresh()
         try:
@@ -5681,42 +5683,42 @@ class DuzkManager(tk.Tk):
             foreground=p["muted_fg"],
             font=("Segoe UI", 9),
         )
-        style.configure("Sidebar.TButton", padding=(10, 5))
-        style.configure("SidebarActive.TButton", padding=(10, 5))
-        style.configure("HeaderTitle.TLabel", background=p["surface"], foreground=p["fg"], font=("Segoe UI Semibold", 16))
+        style.configure("Sidebar.TButton", padding=(8, 5))
+        style.configure("SidebarActive.TButton", padding=(8, 5))
+        style.configure("HeaderTitle.TLabel", background=p["bg"], foreground=p["fg"], font=("Segoe UI Semibold", 18))
         style.configure("HeaderSub.TLabel", background=p["surface"], foreground=p["muted_fg"], font=("Segoe UI", 9))
 
     def _theme_toggle_label(self) -> str:
-        return "☀ Sáng" if self.theme_manager.mode == "dark" else "🌙 Tối"
+        return "Giao diện sáng" if self.theme_manager.mode == "dark" else "Giao diện tối"
 
     def _build_nav_items(self) -> list[dict]:
         items: list[dict] = [
-            {"key": "profiles", "label": "Hồ sơ", "icon": "🌐", "section": "Chính"},
-            {"key": "ops_dashboard", "label": "Tổng quan", "icon": "📊", "section": "Chính"},
-            {"key": "proxies", "label": "Proxy", "icon": "🛡️", "section": "Chính"},
-            {"key": "extensions", "label": "Extensions", "icon": "🧩", "section": "Chính"},
-            {"key": "synchronizer", "label": "Đồng bộ cửa sổ", "icon": "🪟", "section": "Tự động hóa"},
-            {"key": "local_api", "label": "Local API", "icon": "🔌", "section": "Tự động hóa", "badge": "Tắt"},
-            {"key": "workflow", "label": "Quy trình", "icon": "⚡", "section": "Tự động hóa"},
-            {"key": "authenticator_2fa", "label": "2FA Authenticator", "icon": "🔐", "section": "Tự động hóa"},
-            {"key": "warmup_queue", "label": "Nuôi nick (Queue)", "icon": "🔥", "section": "Tự động hóa"},
-            {"key": "content_hub", "label": "Content & Affiliate", "icon": "📝", "section": "Tự động hóa"},
-            {"key": "social_hub", "label": "Video & đăng bài", "icon": "📣", "section": "Tự động hóa"},
-            {"key": "backup", "label": "Sao lưu", "icon": "💾", "section": "Hệ thống"},
-            {"key": "cloud_sync", "label": "Đồng bộ E2E", "icon": "☁️", "section": "Hệ thống"},
-            {"key": "snapshots", "label": "Snapshots", "icon": "📸", "section": "Hệ thống"},
-            {"key": "preflight", "label": "Preflight", "icon": "✈️", "section": "Hệ thống"},
-            {"key": "health", "label": "Sức khỏe", "icon": "🩺", "section": "Hệ thống"},
-            {"key": "fingerprint", "label": "Vân tay", "icon": "🧬", "section": "Hệ thống"},
-            {"key": "update", "label": "Cập nhật lõi", "icon": "🔄", "section": "Hệ thống"},
-            {"key": "audit", "label": "Nhật ký", "icon": "📋", "section": "Hệ thống"},
-            {"key": "trash", "label": "Thùng rác", "icon": "🗑️", "section": "Hệ thống"},
+            {"key": "profiles", "label": "Hồ sơ", "icon": "globe", "section": "Chính"},
+            {"key": "ops_dashboard", "label": "Tổng quan", "icon": "chart", "section": "Chính"},
+            {"key": "proxies", "label": "Proxy", "icon": "shield", "section": "Chính"},
+            {"key": "extensions", "label": "Extensions", "icon": "puzzle", "section": "Chính"},
+            {"key": "synchronizer", "label": "Đồng bộ cửa sổ", "icon": "windows", "section": "Tự động hóa"},
+            {"key": "local_api", "label": "Local API", "icon": "code", "section": "Tự động hóa", "badge": "Tắt"},
+            {"key": "workflow", "label": "Quy trình", "icon": "bolt", "section": "Tự động hóa"},
+            {"key": "authenticator_2fa", "label": "Mã 2FA", "icon": "lock", "section": "Tự động hóa"},
+            {"key": "warmup_queue", "label": "Nuôi nick", "icon": "clock", "section": "Tự động hóa"},
+            {"key": "content_hub", "label": "Content & Affiliate", "icon": "document", "section": "Tự động hóa"},
+            {"key": "social_hub", "label": "Video & đăng bài", "icon": "video", "section": "Tự động hóa"},
+            {"key": "backup", "label": "Sao lưu", "icon": "save", "section": "Hệ thống"},
+            {"key": "cloud_sync", "label": "Đồng bộ E2E", "icon": "cloud", "section": "Hệ thống"},
+            {"key": "snapshots", "label": "Bản chụp cấu hình", "icon": "camera", "section": "Hệ thống"},
+            {"key": "preflight", "label": "Kiểm tra trước khi mở", "icon": "checklist", "section": "Hệ thống"},
+            {"key": "health", "label": "Sức khỏe", "icon": "health", "section": "Hệ thống"},
+            {"key": "fingerprint", "label": "Vân tay", "icon": "fingerprint", "section": "Hệ thống"},
+            {"key": "update", "label": "Cập nhật lõi", "icon": "sync", "section": "Hệ thống"},
+            {"key": "audit", "label": "Nhật ký", "icon": "history", "section": "Hệ thống"},
+            {"key": "trash", "label": "Thùng rác", "icon": "trash", "section": "Hệ thống"},
         ]
         if not self.personal_mode:
             if self._can("users.manage"):
-                items.append({"key": "users", "label": "Người dùng", "icon": "👥", "section": "Đội nhóm"})
-            items.append({"key": "account", "label": "Tài khoản", "icon": "👤", "section": "Đội nhóm"})
-            items.append({"key": "logout", "label": "Đăng xuất", "icon": "🚪", "section": "Đội nhóm"})
+                items.append({"key": "users", "label": "Người dùng", "icon": "people", "section": "Đội nhóm"})
+            items.append({"key": "account", "label": "Tài khoản", "icon": "person", "section": "Đội nhóm"})
+            items.append({"key": "logout", "label": "Đăng xuất", "icon": "sign_out", "section": "Đội nhóm"})
         return items
 
     def _build_ui(self) -> None:
@@ -5729,235 +5731,337 @@ class DuzkManager(tk.Tk):
             on_select=self._on_nav_select,
             active_key="profiles",
             title="DuzkBrowser",
-            expanded_width=242,
+            expanded_width=228,
+            folded_sections=("Hệ thống",),
         )
         self.sidebar.pack(side="left", fill="y")
+        self.sidebar.apply_palette(self.theme_manager.palette)
 
-        main_area = ttk.Frame(app_shell, padding=(16, 12, 16, 10))
+        main_area = ttk.Frame(app_shell, padding=(20, 14, 20, 8))
         main_area.pack(side="left", fill="both", expand=True)
 
-        # Compact Header
-        header = ttk.Frame(main_area, style="Card.TFrame", padding=(14, 10))
-        header.pack(fill="x")
+        # Packed before the list so a short window shrinks the list, never the footer.
+        self.footer = ttk.Frame(main_area)
+        self.footer.pack(side="bottom", fill="x", pady=(8, 0))
+        self.status_var = tk.StringVar(value=f"Dữ liệu: {core.DATA_ROOT}")
+        ttk.Label(self.footer, textvariable=self.status_var, style="Muted.TLabel").pack(side="left")
 
-        header_left = ttk.Frame(header, style="Header.TFrame")
-        header_left.pack(side="left", fill="x", expand=True)
-        ttk.Label(header_left, text="DuzkBrowser Manager", style="HeaderTitle.TLabel").pack(side="left", anchor="w")
+        header = ttk.Frame(main_area)
+        header.pack(fill="x")
+        ttk.Label(header, text="Hồ sơ", style="HeaderTitle.TLabel").pack(side="left")
         if not self.personal_mode:
             role_txt = team.ROLE_LABELS.get(self.current_user["role"], self.current_user["role"])
             self.user_badge = ttk.Label(
-                header_left,
+                header,
                 text=f"{self.current_user['display_name']} · {role_txt}",
                 style="Pill.TLabel",
             )
             self.user_badge.pack(side="left", padx=(10, 0))
 
-        header_right = ttk.Frame(header, style="Header.TFrame")
-        header_right.pack(side="right")
-
-        self.resource_label = ttk.Label(
-            header_right,
-            textvariable=self.resource_var,
-            style="Pill.TLabel",
-        )
-        self.resource_label.pack(side="left", padx=(0, 8))
-
-        self.readiness_label = ttk.Label(
-            header_right,
-            textvariable=self.readiness_var,
-            style="Pill.TLabel",
-            cursor="hand2",
-        )
-        self.readiness_label.pack(side="left", padx=(0, 8))
-        self.readiness_label.bind("<Button-1>", lambda _event: self._readiness_center())
-
+        self.add_button = ttk.Button(header, text="Thêm hồ sơ", style="Accent.TButton", command=self._add)
+        self.add_button.pack(side="right")
+        ui_components.Tooltip(self.add_button, "Ctrl+N")
         self.theme_toggle_button = ttk.Button(
-            header_right,
-            text=self._theme_toggle_label(),
-            style="Ghost.TButton",
-            command=self._toggle_theme,
+            header, text=self._theme_toggle_label(), style="Icon.TButton", command=self._toggle_theme
         )
-        self.theme_toggle_button.pack(side="left", padx=(0, 8))
-
-        self.add_button = ttk.Button(
-            header_right,
-            text="+ Thêm hồ sơ",
-            style="Accent.TButton",
-            command=self._add,
+        self.theme_toggle_button.pack(side="right", padx=(0, 8))
+        ui_components.Tooltip(self.theme_toggle_button, "Đổi giao diện sáng / tối")
+        self.readiness_label = ttk.Label(
+            header, textvariable=self.readiness_var, style="Pill.TLabel", cursor="hand2"
         )
-        self.add_button.pack(side="left")
+        self.readiness_label.pack(side="right", padx=(0, 8))
+        self.readiness_label.bind("<Button-1>", lambda _event: self._readiness_center())
+        self.resource_label = ttk.Label(header, textvariable=self.resource_var, style="Pill.TLabel")
+        self.resource_label.pack(side="right", padx=(0, 8))
 
-        # Clickable KPI Strip
-        self.kpi_strip = ui_components.KpiStrip(main_area, on_select_filter=self._on_kpi_filter)
-        self.kpi_strip.pack(fill="x", pady=(10, 10))
+        # Quick status filters, plus actions that do not depend on the details panel.
+        chips_row = ttk.Frame(main_area)
+        chips_row.pack(fill="x", pady=(12, 8))
+        self.more_button = ttk.Button(chips_row, text="Thao tác", command=self._show_more_menu)
+        self.more_button.pack(side="right")
+        self.scan_accounts_button = ttk.Button(
+            chips_row, text="Quét tài khoản", command=self._scan_accounts_offline
+        )
+        self.scan_accounts_button.pack(side="right", padx=(0, 8))
+        self.kpi_strip = ui_components.KpiStrip(chips_row, on_select_filter=self._on_kpi_filter)
+        self.kpi_strip.pack(side="left")
         self.metric_vars = self.kpi_strip.count_vars
 
-        # Focused Filter & Action Bar
-        filters = ttk.Frame(main_area)
-        filters.pack(fill="x", pady=(0, 6))
-
-        search = ttk.Entry(filters, textvariable=self.search_var)
-        search.pack(side="left", fill="x", expand=True)
-        self.search_var.trace_add("write", lambda *_args: self._refresh())
-
-        self.clear_search_button = ttk.Button(
-            filters,
-            text="✕",
-            style="Ghost.TButton",
-            width=3,
-            command=lambda: self.search_var.set(""),
+        search_row = ttk.Frame(main_area)
+        search_row.pack(fill="x", pady=(0, 10))
+        self.inspector_toggle_button = ttk.Button(
+            search_row, text="Chi tiết", style="Icon.TButton", command=self._toggle_inspector
         )
-        self.clear_search_button.pack(side="left", padx=(4, 0))
+        self.inspector_toggle_button.pack(side="right", padx=(6, 0))
+        ui_components.Tooltip(self.inspector_toggle_button, "Hiện / ẩn khung chi tiết")
+        self.filter_button = ttk.Button(search_row, text="Bộ lọc", command=self._toggle_filters)
+        self.filter_button.pack(side="right", padx=(8, 0))
 
-        self.group_box = ttk.Combobox(filters, textvariable=self.group_var, state="readonly", width=16)
-        self.group_box.pack(side="left", padx=(8, 0))
-        self.group_box.bind("<<ComboboxSelected>>", lambda _event: self._refresh())
-
-        self.platform_box = ttk.Combobox(
-            filters,
-            textvariable=self.platform_filter_var,
-            values=["Tất cả nền tảng", "Facebook", "TikTok", "YouTube", "Shopee", "Google", "Khác"],
-            state="readonly",
-            width=16,
-        )
-        self.platform_box.pack(side="left", padx=(8, 0))
-        self.platform_box.bind("<<ComboboxSelected>>", lambda _event: self._refresh())
-
-        self.status_box = ttk.Combobox(
-            filters,
-            textvariable=self.status_filter_var,
-            values=["Tất cả trạng thái", "Sẵn sàng", "Đang mở", "Cần chú ý", "Proxy lỗi"],
-            state="readonly",
-            width=16,
-        )
-        self.status_box.pack(side="left", padx=(8, 0))
-        self.status_box.bind("<<ComboboxSelected>>", lambda _event: self._refresh())
-
-        self.account_status_box = ttk.Combobox(
-            filters,
-            textvariable=self.account_status_filter_var,
-            values=["Tất cả nick", *account_vault.ACCOUNT_STATUSES],
-            state="readonly",
-            width=14,
-        )
-        self.account_status_box.pack(side="left", padx=(8, 0))
-        self.account_status_box.bind("<<ComboboxSelected>>", lambda _event: self._refresh())
-
-        action_bar = ttk.Frame(main_area)
-        action_bar.pack(fill="x", pady=(0, 10))
-
+        # Shown only while the details panel, which has the same actions, is hidden.
+        self.selection_bar = ttk.Frame(search_row)
         self.buttons: dict[str, ttk.Button] = {}
-        primary_specs = (
+        for key, label, command, style_name in (
             ("open", "Mở", self._open_selected, "Accent.TButton"),
             ("close", "Đóng", self._close_selected, "TButton"),
             ("workflow", "Quy trình", self._safe_workflow, "TButton"),
             ("edit", "Sửa", self._edit, "TButton"),
-        )
-        for idx, (key, label, command, style_name) in enumerate(primary_specs):
-            btn = ttk.Button(action_bar, text=label, command=command, style=style_name)
-            btn.pack(side="left", padx=(0 if idx == 0 else 8, 0))
+        ):
+            btn = ttk.Button(self.selection_bar, text=label, command=command, style=style_name, width=-1)
+            btn.pack(side="left", padx=(8, 0))
             self.buttons[key] = btn
 
-        self.scan_accounts_button = ttk.Button(
-            action_bar,
-            text="Quét tài khoản",
-            command=self._scan_accounts_offline,
-            style="TButton",
+        self.search_entry = ttk.Entry(search_row, textvariable=self.search_var)
+        self.search_entry.pack(side="left", fill="x", expand=True)
+        self.search_hint = ttk.Label(
+            self.search_entry,
+            text="  Tìm theo tên, email, nhóm, thẻ hoặc ghi chú (Ctrl+F)",
+            style="Placeholder.TLabel",
+            cursor="xterm",
         )
-        self.scan_accounts_button.pack(side="left", padx=(8, 0))
-
-        self.authenticator_button = ttk.Button(
-            action_bar,
-            text="🔐 2FA",
-            command=self._open_authenticator,
-            style="TButton",
+        self.search_hint.bind("<Button-1>", lambda _event: self.search_entry.focus_set())
+        self.clear_search_button = ttk.Button(
+            self.search_entry, text="✕", style="CardIcon.TButton", command=self._clear_search
         )
-        self.authenticator_button.pack(side="left", padx=(8, 0))
+        self.clear_search_button.configure(padding=(4, 3))
+        self.search_var.trace_add("write", lambda *_args: self._on_search_changed())
+        self.search_entry.bind("<FocusIn>", lambda _event: self._update_search_hint())
+        self.search_entry.bind("<FocusOut>", lambda _event: self._update_search_hint(focused=False))
+        self.search_entry.bind("<Escape>", lambda _event: self._clear_search())
+        self.search_entry.bind("<Down>", lambda _event: self._focus_list())
 
-        self.ops_dashboard_button = ttk.Button(
-            action_bar,
-            text="📊 Tổng quan",
-            command=self._open_ops_dashboard,
-            style="TButton",
+        self.filter_panel = ttk.Frame(main_area)
+        self._filter_anchor = search_row
+        self._filter_defaults = (
+            (self.group_var, "Tất cả nhóm"),
+            (self.platform_filter_var, "Tất cả nền tảng"),
+            (self.status_filter_var, "Tất cả trạng thái"),
+            (self.account_status_filter_var, "Tất cả nick"),
         )
-        self.ops_dashboard_button.pack(side="left", padx=(8, 0))
 
-        self.more_button = ttk.Button(
-            action_bar,
-            text="⋯ Thêm",
-            command=self._show_more_menu,
+        def _filter_box(variable: tk.StringVar, values: list[str], width: int) -> ttk.Combobox:
+            box = ttk.Combobox(self.filter_panel, textvariable=variable, values=values, state="readonly", width=width)
+            box.pack(side="left", padx=(0, 8))
+            box.bind("<<ComboboxSelected>>", lambda _event: self._refresh())
+            return box
+
+        self.group_box = _filter_box(self.group_var, ["Tất cả nhóm"], 16)
+        self.platform_box = _filter_box(
+            self.platform_filter_var,
+            ["Tất cả nền tảng", "Facebook", "TikTok", "YouTube", "Shopee", "Google", "Khác"],
+            16,
         )
-        self.more_button.pack(side="left", padx=(8, 0))
-
-        self.inspector_toggle_button = ttk.Button(
-            action_bar,
-            text="Inspector ▾",
-            command=self._toggle_inspector,
+        self.status_box = _filter_box(
+            self.status_filter_var, ["Tất cả trạng thái", "Sẵn sàng", "Đang mở", "Cần chú ý", "Proxy lỗi"], 16
         )
-        self.inspector_toggle_button.pack(side="right")
+        self.account_status_box = _filter_box(
+            self.account_status_filter_var, ["Tất cả nick", *account_vault.ACCOUNT_STATUSES], 14
+        )
+        ttk.Button(self.filter_panel, text="Xóa bộ lọc", style="Ghost.TButton", command=self._clear_filters).pack(
+            side="left"
+        )
 
-        # Workspace: Enhanced Treeview + Collapsible ProfileInspector
-        workspace = ttk.Frame(main_area)
-        workspace.pack(fill="both", expand=True)
-
-        tree_card = ttk.Frame(workspace, style="Card.TFrame", padding=1)
-        tree_card.pack(side="left", fill="both", expand=True)
-        columns = ("name", "accounts", "group", "platform", "proxy", "geo", "last", "status")
-        self._column_labels = {
-            "name": "Hồ sơ",
-            "accounts": "Tài khoản đã đăng nhập",
-            "group": "Nhóm / Tags",
-            "platform": "Nền tảng",
-            "proxy": "Proxy",
-            "geo": "IP / Khu vực",
-            "last": "Lần mở cuối",
-            "status": "Trạng thái",
-        }
-        widths = {
-            "name": 185,
-            "accounts": 240,
-            "group": 150,
-            "platform": 95,
-            "proxy": 125,
-            "geo": 120,
-            "last": 100,
-            "status": 105,
-        }
-        self.tree = ttk.Treeview(tree_card, columns=columns, show="headings", selectmode="extended", height=12)
-        for column in columns:
-            self.tree.heading(
-                column,
-                text=self._column_labels[column],
-                command=lambda col=column: self._sort_by_column(col),
-            )
-            self.tree.column(column, width=widths[column], anchor="w")
-        scrollbar = ttk.Scrollbar(tree_card, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scrollbar.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        scrollbar.pack(side="right", fill="y")
-        self.tree.bind("<Double-1>", lambda _event: self._open_selected())
-        self.tree.bind("<<TreeviewSelect>>", lambda _event: self._update_buttons())
-        self.tree.bind("<Button-3>", self._show_context_menu)
-        self.theme_manager.configure_treeview(self.tree)
-
+        # The details panel is packed first: the list takes whatever width is left.
+        self.workspace = ttk.Frame(main_area)
+        self.workspace.pack(fill="both", expand=True)
         self.inspector = ui_components.ProfileInspector(
-            workspace,
+            self.workspace,
             on_open=self._inspector_open_or_close,
             on_edit=self._edit,
             on_close=lambda: self._set_inspector_visible(False),
             on_copy_2fa=self._copy_2fa,
+            on_more=self._show_more_menu,
         )
-        self.inspector.pack(side="right", fill="y", padx=(10, 0))
+        self.inspector.pack(side="right", fill="y", padx=(12, 0))
 
-        # Subtle Status Footer
-        footer = ttk.Frame(main_area)
-        footer.pack(fill="x", pady=(8, 0))
-        self.status_var = tk.StringVar(value=f"Dữ liệu: {core.DATA_ROOT}")
-        ttk.Label(footer, textvariable=self.status_var, style="Muted.TLabel").pack(side="left")
+        self.tree_card = ttk.Frame(self.workspace, style="Card.TFrame", padding=1)
+        self.tree_card.pack(side="left", fill="both", expand=True)
+        columns = ("name", "accounts", "group", "platform", "proxy", "geo", "last", "status")
+        self._column_labels = {
+            "name": "Hồ sơ",
+            "accounts": "Tài khoản",
+            "group": "Nhóm / Thẻ",
+            "platform": "Nền tảng",
+            "proxy": "Proxy",
+            "geo": "IP / Khu vực",
+            "last": "Mở lần cuối",
+            "status": "Trạng thái",
+        }
+        self._column_widths = {
+            "name": 165,
+            "accounts": 180,
+            "group": 130,
+            "platform": 90,
+            "proxy": 120,
+            "geo": 120,
+            "last": 100,
+            "status": 95,
+        }
+        self._visible_columns: tuple[str, ...] = ()
+        self.tree = ttk.Treeview(
+            self.tree_card, columns=columns, show="tree headings", selectmode="extended", height=6, style="Borderless.Treeview"
+        )
+        self.tree.column("#0", width=ui_icons.scaled(self, 38), minwidth=30, stretch=False)
+        for column in columns:
+            self.tree.heading(
+                column,
+                text=self._column_labels[column],
+                anchor="w",
+                command=lambda col=column: self._sort_by_column(col),
+            )
+            self.tree.column(column, width=self._column_widths[column], minwidth=60, anchor="w")
+        scrollbar = ttk.Scrollbar(self.tree_card, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.bind("<Double-1>", self._on_tree_double_click)
+        self.tree.bind("<Return>", lambda _event: self._open_selected())
+        self.tree.bind("<F2>", lambda _event: self._edit())
+        self.tree.bind("<<TreeviewSelect>>", lambda _event: self._update_buttons())
+        self.tree.bind("<Button-3>", self._show_context_menu)
+        self.tree.bind("<Configure>", lambda event: self._fit_columns(event.width))
+        self.theme_manager.configure_treeview(self.tree)
+
+        self.empty_state = ttk.Frame(self.tree_card, style="Surface.TFrame", padding=16)
+        self.empty_title = ttk.Label(self.empty_state, style="CardTitle.TLabel")
+        self.empty_title.pack()
+        self.empty_hint = ttk.Label(self.empty_state, style="KpiLabel.TLabel", justify="center")
+        self.empty_hint.pack(pady=(4, 12))
+        self.empty_button = ttk.Button(self.empty_state)
+        self.empty_button.pack()
+
+        for sequence, action in (("f", self._focus_search), ("n", self._shortcut_add)):
+            for key in (sequence, sequence.upper()):
+                self.bind(f"<Control-{key}>", lambda _event, run=action: run())
 
         self._build_menus()
+        self._paint_icons()
+        self._update_search_hint(focused=False)
         self._apply_telemetry_colors()
         self._update_buttons()
+
+    def _paint_icons(self) -> None:
+        """Draw icons and status dots in the colours of the current theme."""
+        ui_components.set_button_icon(self.add_button, "add", 14)
+        ui_components.set_button_icon(self.more_button, "more", 14)
+        ui_components.set_button_icon(self.filter_button, "filter", 14)
+        ui_components.set_button_icon(self.inspector_toggle_button, "panel", 16, icon_only=True)
+        ui_components.set_button_icon(self.clear_search_button, "close", 10, icon_only=True)
+        moon_or_sun = "sun" if self.theme_manager.mode == "dark" else "moon"
+        ui_components.set_button_icon(self.theme_toggle_button, moon_or_sun, 16, icon_only=True)
+        p = self.theme_manager.palette
+        self.search_hint.configure(
+            image=ui_icons.icon(self, "search", 14, p["muted_fg"]) or "", compound="left"
+        )
+        self._status_dots = {
+            tag: ui_icons.dot(self, 9, p[token])
+            for tag, token in (
+                ("running", "success"),
+                ("proxy_error", "danger_fg"),
+                ("attention", "warning"),
+                ("ready", "disabled_fg"),
+            )
+        }
+
+    def _fit_columns(self, width: int) -> None:
+        """Show as many columns as fit; the most useful ones come first."""
+        room = width - int(self.tree.column("#0", "width"))
+        chosen: set[str] = set()
+        for column in ("name", "status", "accounts", "group", "last", "proxy", "platform", "geo"):
+            needed = ui_icons.scaled(self, self._column_widths[column])
+            if chosen and needed > room:
+                break
+            chosen.add(column)
+            room -= needed
+        visible = tuple(column for column in self._column_labels if column in chosen)
+        if visible == self._visible_columns:
+            return
+        self._visible_columns = visible
+        self.tree.configure(displaycolumns=visible)
+        spare = max(0, room) // len(visible)
+        for column in visible:
+            self.tree.column(column, width=ui_icons.scaled(self, self._column_widths[column]) + spare)
+
+    def _on_tree_double_click(self, event: tk.Event) -> None:
+        # A double click on a heading sorts twice; it must not also open a browser.
+        if self.tree.identify_row(event.y):
+            self._open_selected()
+
+    def _focus_search(self) -> str:
+        self.search_entry.focus_set()
+        self.search_entry.selection_range(0, "end")
+        return "break"
+
+    def _shortcut_add(self) -> str:
+        self.add_button.invoke()
+        return "break"
+
+    def _focus_list(self) -> str:
+        rows = self.tree.get_children()
+        if rows:
+            target = self._selected_id() or rows[0]
+            self.tree.focus_set()
+            self.tree.focus(target)
+            self.tree.selection_set(target)
+        return "break"
+
+    def _clear_search(self) -> None:
+        self.search_var.set("")
+
+    def _on_search_changed(self) -> None:
+        self._update_search_hint(focused=self.focus_get() is self.search_entry)
+        self._refresh()
+
+    def _update_search_hint(self, focused: bool = True) -> None:
+        has_text = bool(self.search_var.get())
+        if has_text or focused:
+            self.search_hint.place_forget()
+        else:
+            self.search_hint.place(x=8, rely=0.5, anchor="w")
+        if has_text:
+            self.clear_search_button.place(relx=1.0, x=-4, rely=0.5, anchor="e")
+        else:
+            self.clear_search_button.place_forget()
+
+    def _toggle_filters(self) -> None:
+        if self.filter_panel.winfo_manager():
+            self.filter_panel.pack_forget()
+        else:
+            self.filter_panel.pack(fill="x", pady=(0, 10), after=self._filter_anchor)
+
+    def _clear_filters(self) -> None:
+        for variable, default in self._filter_defaults:
+            variable.set(default)
+        self.search_var.set("")
+        self._refresh()
+
+    def _update_filter_state(self, shown: int) -> None:
+        """Keep chips, filter count and the empty-list message in step with the filters."""
+        active = sum(variable.get() != default for variable, default in self._filter_defaults)
+        self.filter_button.configure(text=f"Bộ lọc ({active})" if active else "Bộ lọc")
+        chip = {
+            "Tất cả trạng thái": "total",
+            "Đang mở": "running",
+            "Proxy lỗi": "proxy_error",
+            "Cần chú ý": "attention",
+        }.get(self.status_filter_var.get())
+        self.kpi_strip.set_active(chip)
+        if shown:
+            self.empty_state.place_forget()
+            return
+        if active or self.search_var.get().strip():
+            self.empty_title.configure(text="Không có hồ sơ nào khớp")
+            self.empty_hint.configure(text="Thử từ khóa khác hoặc bỏ bớt bộ lọc.")
+            self.empty_button.configure(text="Xóa bộ lọc", style="TButton", command=self._clear_filters, state="normal")
+        else:
+            self.empty_title.configure(text="Chưa có hồ sơ nào")
+            self.empty_hint.configure(text="Mỗi hồ sơ là một trình duyệt riêng, có cookie và vân tay riêng.")
+            self.empty_button.configure(
+                text="Thêm hồ sơ đầu tiên",
+                style="Accent.TButton",
+                command=self._add,
+                state="normal" if self._can("profile.create") else "disabled",
+            )
+        self.empty_state.place(relx=0.5, rely=0.5, anchor="center")
 
     def _build_menus(self) -> None:
         self.more_menu = tk.Menu(self, tearoff=0)
@@ -5972,6 +6076,11 @@ class DuzkManager(tk.Tk):
             if idx is not None:
                 self._more_menu_indices[key] = int(idx)
 
+        _add_more("open", "Mở trình duyệt", self._open_selected)
+        _add_more("close", "Đóng và lưu", self._close_selected)
+        _add_more("edit", "Sửa hồ sơ", self._edit)
+        _add_more("workflow", "Quy trình", self._safe_workflow)
+        _add_more(None, "")
         _add_more("quick", "Hồ sơ nhanh", self._quick_add)
         _add_more("disposable", "Phiên 1 lần (Tự hủy)", self._open_disposable_session)
         _add_more("open_automation", "Mở kèm tự động hóa (cổng CDP)", self._open_selected_for_automation)
@@ -6059,6 +6168,8 @@ class DuzkManager(tk.Tk):
             if isinstance(child, tk.Toplevel):
                 self.theme_manager.theme_widget_tree(child)
         self.theme_toggle_button.configure(text=self._theme_toggle_label())
+        self._paint_icons()
+        self._refresh()
         self._apply_telemetry_colors()
 
     def _on_nav_select(self, key: str) -> None:
@@ -6144,13 +6255,13 @@ class DuzkManager(tk.Tk):
         if self._inspector_visible:
             self.inspector.set_collapsed(False)
             if not self.inspector.winfo_manager():
-                self.inspector.pack(side="right", fill="y", padx=(10, 0))
-            self.inspector_toggle_button.configure(text="Inspector ▾")
+                self.inspector.pack(side="right", fill="y", padx=(12, 0), before=self.tree_card)
+            self.selection_bar.pack_forget()
             self._update_inspector()
         else:
             self.inspector.set_collapsed(True)
             self.inspector.pack_forget()
-            self.inspector_toggle_button.configure(text="Inspector ▸")
+            self.selection_bar.pack(side="right", before=self.search_entry)
 
     def _toggle_inspector(self) -> None:
         self._set_inspector_visible(not self._inspector_visible)
@@ -6163,9 +6274,10 @@ class DuzkManager(tk.Tk):
         else:
             self._open_selected()
 
-    def _show_more_menu(self) -> None:
-        x = self.more_button.winfo_rootx()
-        y = self.more_button.winfo_rooty() + self.more_button.winfo_height() + 2
+    def _show_more_menu(self, anchor: tk.Misc | None = None) -> None:
+        anchor = anchor or self.more_button
+        x = anchor.winfo_rootx()
+        y = anchor.winfo_rooty() + anchor.winfo_height() + 2
         try:
             self.more_menu.tk_popup(x, y)
         finally:
@@ -6353,11 +6465,11 @@ class DuzkManager(tk.Tk):
                 accounts_display = "—"
             status_text = self._profile_status(profile)
             stripe_tag = "even" if index % 2 == 0 else "odd"
-            status_tag = self._status_tag(status_text)
             self.tree.insert(
                 "",
                 "end",
                 iid=profile["id"],
+                image=self._status_dots[self._status_tag(status_text)],
                 values=(
                     name,
                     accounts_display,
@@ -6368,8 +6480,9 @@ class DuzkManager(tk.Tk):
                     friendly_time(profile.get("last_opened_at", "")),
                     status_text,
                 ),
-                tags=(stripe_tag, status_tag),
+                tags=(stripe_tag, "ready"),
             )
+        self._update_filter_state(len(self.tree.get_children()))
         if selected and self.tree.exists(selected):
             self.tree.selection_set(selected)
             self.tree.focus(selected)

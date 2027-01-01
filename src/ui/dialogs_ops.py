@@ -14,6 +14,7 @@ import creator_ops
 import manager_core as core
 import notifier
 import social_publish
+import ui_components
 import ui_theme
 
 
@@ -145,7 +146,7 @@ class NotificationSettingsDialog(tk.Toplevel):
 
         shell = ttk.Frame(self, padding=18)
         shell.pack(fill="both", expand=True)
-        ttk.Label(shell, text="🔔 Cài đặt Thông báo Tự động (Telegram / Webhook)", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(shell, text="Cài đặt Thông báo Tự động (Telegram / Webhook)", style="Section.TLabel").pack(anchor="w")
         ttk.Label(
             shell,
             text="Nhận cảnh báo tức thì khi nuôi nick xong, phát hiện Checkpoint/Die hoặc chiến dịch hoàn tất.",
@@ -331,7 +332,7 @@ class OperationsDashboardDialog(tk.Toplevel):
 
         head = ttk.Frame(shell)
         head.pack(fill="x", pady=(0, 10))
-        ttk.Label(head, text="📊 Tổng quan Vận hành hằng ngày", style="Section.TLabel").pack(side="left")
+        ttk.Label(head, text="Tổng quan Vận hành hằng ngày", style="Section.TLabel").pack(side="left")
         ttk.Button(head, text="Làm mới", command=self.refresh).pack(side="right")
 
         self.cards_frame = ttk.Frame(shell)
@@ -359,16 +360,18 @@ class OperationsDashboardDialog(tk.Toplevel):
 
         quick = ttk.Frame(shell)
         quick.pack(fill="x", pady=(0, 10))
-        for text, cb in (
-            ("🔥 Nuôi nick (Queue)", on_open_warmup),
-            ("🛡️ Proxy 1-1", on_open_proxies),
-            ("📝 Content & Affiliate", on_open_content),
-            ("📣 Video & Đăng bài", on_open_social),
-            ("🔐 2FA Authenticator", on_open_2fa),
-            ("🔔 Telegram/Webhook", on_open_notify),
+        for icon_name, text, cb in (
+            ("clock", "Nuôi nick", on_open_warmup),
+            ("shield", "Proxy 1-1", on_open_proxies),
+            ("document", "Content & Affiliate", on_open_content),
+            ("video", "Video & đăng bài", on_open_social),
+            ("lock", "Mã 2FA", on_open_2fa),
+            ("code", "Telegram / Webhook", on_open_notify),
         ):
             if callable(cb):
-                ttk.Button(quick, text=text, command=cb).pack(side="left", padx=(0, 6))
+                button = ttk.Button(quick, text=text, command=cb, width=-1)
+                ui_components.set_button_icon(button, icon_name, 14)
+                button.pack(side="left", padx=(0, 6))
 
         ttk.Label(shell, text="Hiệu suất kênh gần nhất (Analytics)", style="Section.TLabel").pack(anchor="w", pady=(2, 4))
         tree_wrap = ttk.Frame(shell)
@@ -411,7 +414,7 @@ class OperationsDashboardDialog(tk.Toplevel):
         self._kpi_vars["warmup"].set(f"{wt['ok']}/{wt['total_runs']} OK (CP: {wt['checkpoints']})")
         self._kpi_vars["publish"].set(f"Hôm nay: {ov['published_today_count']} · Chờ: {ov['scheduled_posts_count']}")
 
-        prefix = {"high": "⚠️ ", "medium": "ℹ️ ", "ok": "✅ "}.get(ip["risk_level"], "")
+        prefix = {"high": "⚠ ", "medium": "ℹ ", "ok": "✓ "}.get(ip["risk_level"], "")
         self.ip_alert_var.set(f"{prefix}An toàn IP: {ip['summary']}")
         sched_state = f"Bật lúc {ws.get('daily_time', '09:00')}" if ws.get("enabled") else "Đang tắt"
         self.sched_var.set(f"Lịch nuôi nick tự động: {sched_state} · Đã nhận diện tài khoản: {ov['detected_profiles']}/{ov['total_profiles']} hồ sơ")

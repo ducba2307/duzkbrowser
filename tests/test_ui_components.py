@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import tkinter as tk
@@ -71,8 +72,8 @@ class TestSidebarNav(BaseTkTestCase):
 
         section_entries = [payload for kind, payload in nav._layout_entries if kind == "section"]
         self.assertEqual(len(section_entries), 2)
-        self.assertEqual(section_entries[0].cget("text"), "QUẢN LÝ")
-        self.assertEqual(section_entries[1].cget("text"), "TỰ ĐỘNG HÓA")
+        self.assertEqual(section_entries[0].cget("text"), "Quản lý")
+        self.assertEqual(section_entries[1].cget("text"), "Tự động hóa")
 
         nav._buttons["proxies"].invoke()
         self.assertEqual(selected, ["proxies"])
@@ -121,6 +122,37 @@ class TestSidebarNav(BaseTkTestCase):
         nav.apply_palette({"sidebar": "ignored"})
 
 
+    def test_collapsible_section_hides_and_shows_its_items(self) -> None:
+        nav = uc.SidebarNav(self.root, items=self._sample_items(), folded_sections=("Tự động hóa",))
+        nav.pack(fill="y", side="left")
+        self.root.update_idletasks()
+        self.assertEqual(nav._buttons["extensions"].winfo_manager(), "")
+        self.assertEqual(nav._buttons["profiles"].winfo_manager(), "pack")
+        header = [p for kind, p in nav._layout_entries if kind == "section"][1]
+        self.assertIn("(1)", header.cget("text"))
+        header.invoke()
+        self.assertEqual(nav._buttons["extensions"].winfo_manager(), "pack")
+        header.invoke()
+        self.assertEqual(nav._buttons["extensions"].winfo_manager(), "")
+        # The narrow rail has no headers to unfold, so every item must stay reachable.
+        nav.set_collapsed(True)
+        self.assertEqual(nav._buttons["extensions"].winfo_manager(), "pack")
+
+
+class TestIcons(BaseTkTestCase):
+    def test_known_icons_are_drawn_cached_and_unknown_names_are_not(self) -> None:
+        import ui_icons
+
+        if os.name != "nt":
+            self.skipTest("icon font ships with Windows")
+        for name in ui_icons.GLYPHS:
+            image = ui_icons.icon(self.root, name, 16, "red")
+            self.assertIsNotNone(image, name)
+            self.assertGreater(len(image.tk.call(image, "data")), 0)
+        self.assertIs(ui_icons.icon(self.root, "add", 16, "red"), ui_icons.icon(self.root, "add", 16, "red"))
+        self.assertIsNone(ui_icons.icon(self.root, "🌐", 16, "red"))
+
+
 class TestKpiStrip(BaseTkTestCase):
     """Verify KpiStrip grid layout, styles, count updates, and click callbacks."""
 
@@ -133,13 +165,11 @@ class TestKpiStrip(BaseTkTestCase):
         expected_keys = ("total", "running", "proxy_error", "attention")
         self.assertEqual(tuple(strip.cards.keys()), expected_keys)
 
-        for col, key in enumerate(expected_keys):
-            card = strip.cards[key]
-            self.assertEqual(card.cget("style"), "Card.TFrame")
-            self.assertEqual(strip.value_labels[key].cget("style"), "KpiValue.TLabel")
-            self.assertEqual(strip.caption_labels[key].cget("style"), "KpiLabel.TLabel")
-            self.assertEqual(int(strip.columnconfigure(col, "weight")), 1)
-            self.assertEqual(strip.columnconfigure(col, "uniform"), "kpi")
+        self.assertEqual(strip.cards["total"].cget("style"), "ChipActive.TButton")
+        self.assertEqual(strip.cards["running"].cget("style"), "Chip.TButton")
+        strip.set_active("running")
+        self.assertEqual(strip.cards["total"].cget("style"), "Chip.TButton")
+        self.assertEqual(strip.cards["running"].cget("style"), "ChipActive.TButton")
 
         strip.update_counts({"total": 42, "running": 7, "proxy_error": 2, "attention": 5})
         self.assertEqual(
@@ -147,6 +177,8 @@ class TestKpiStrip(BaseTkTestCase):
             {"total": 42, "running": 7, "proxy_error": 2, "attention": 5},
         )
         self.assertEqual(strip.count_vars["running"].get(), "7")
+        self.assertIn("Đang mở", strip.cards["running"].cget("text"))
+        self.assertIn("7", strip.cards["running"].cget("text"))
 
         strip.update_counts({"total": 10})
         self.assertEqual(
@@ -154,9 +186,8 @@ class TestKpiStrip(BaseTkTestCase):
             {"total": 10, "running": 0, "proxy_error": 0, "attention": 0},
         )
 
-        strip.cards["running"].event_generate("<Button-1>")
-        strip.value_labels["proxy_error"].event_generate("<Button-1>")
-        strip.caption_labels["attention"].event_generate("<Button-1>")
+        for key in ("running", "proxy_error", "attention"):
+            strip.cards[key].invoke()
         strip.trigger_filter("total")
         self.root.update()
         self.assertEqual(clicked, ["running", "proxy_error", "attention", "total"])
@@ -227,7 +258,7 @@ class TestProfileInspector(BaseTkTestCase):
         self.assertEqual(inspector.get_field_value("extensions"), "2 (ublock, metamask)")
         self.assertEqual(inspector.get_field_value("notes"), "Tài khoản chính chạy quảng cáo.")
 
-        self.assertEqual(inspector.open_button.cget("text"), "Mở / Đóng")
+        self.assertEqual(inspector.open_button.cget("text"), "Đóng và lưu")
         self.assertEqual(inspector.edit_button.cget("text"), "Sửa")
         self.assertEqual(inspector.close_button.cget("text"), "Đóng panel")
 
@@ -235,6 +266,16 @@ class TestProfileInspector(BaseTkTestCase):
         inspector.edit_button.invoke()
         inspector.close_button.invoke()
         self.assertEqual(events, ["open", "edit", "close"])
+
+        # Empty rows are left out; hardware details start folded.
+        self.assertEqual(inspector._rows["notes"].winfo_manager(), "pack")
+        self.assertEqual(inspector._rows["channel_url"].winfo_manager(), "")
+        self.assertEqual(inspector._tech_frame.winfo_manager(), "")
+        inspector.tech_button.invoke()
+        self.assertEqual(inspector._tech_frame.winfo_manager(), "pack")
+
+        inspector.set_profile(sample_profile, status="Sẵn sàng")
+        self.assertEqual(inspector.open_button.cget("text"), "Mở trình duyệt")
 
         social_profile = {
             **sample_profile,

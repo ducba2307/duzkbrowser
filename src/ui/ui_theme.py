@@ -11,6 +11,8 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Any
 
+import ui_icons
+
 
 DEFAULT_MODE = "dark"
 VALID_MODES = ("dark", "light")
@@ -19,43 +21,49 @@ _PROJECT_ROOT = _THEME_FILE.parents[2] if _THEME_FILE.parent.name == "ui" else _
 DEFAULT_PREFS_PATH = _PROJECT_ROOT / "data" / "ui-theme.json"
 
 DARK_PALETTE: dict[str, str] = {
-    "bg": "#020617",
-    "surface": "#0E1223",
-    "sidebar": "#0B1120",
-    "muted": "#1A1E2F",
-    "border": "#334155",
-    "fg": "#F8FAFC",
-    "muted_fg": "#94A3B8",
-    "accent": "#16A34A",
-    "accent_hover": "#15803D",
-    "primary": "#2563EB",
-    "primary_hover": "#1D4ED8",
-    "danger": "#DC2626",
-    "danger_hover": "#B91C1C",
-    "success": "#10B981",
-    "warning": "#F59E0B",
-    "selection": "#1E3A5F",
-    "stripe": "#111827",
+    "bg": "#101218",
+    "surface": "#171A22",
+    "sidebar": "#171A22",
+    "muted": "#20242E",
+    "border": "#2A2F3B",
+    "fg": "#ECEEF3",
+    "muted_fg": "#9AA2B3",
+    "accent": "#5B5FE8",
+    "accent_hover": "#4C50D6",
+    "primary": "#5B5FE8",
+    "primary_hover": "#4C50D6",
+    "danger": "#CF3F39",
+    "danger_hover": "#B5332E",
+    "success": "#3CCB8C",
+    "warning": "#F0B14A",
+    "selection": "#252A4A",
+    "stripe": "#171A22",
+    "danger_fg": "#F2807B",
+    "info": "#A3A7FF",
+    "disabled_fg": "#5F6778",
 }
 
 LIGHT_PALETTE: dict[str, str] = {
-    "bg": "#F5F8FC",
+    "bg": "#F6F7FA",
     "surface": "#FFFFFF",
     "sidebar": "#FFFFFF",
-    "muted": "#E9EFF7",
-    "border": "#D3DDE9",
-    "fg": "#0F172A",
-    "muted_fg": "#526077",
-    "accent": "#15803D",
-    "accent_hover": "#166534",
-    "primary": "#2563EB",
-    "primary_hover": "#1D4ED8",
-    "danger": "#DC2626",
-    "danger_hover": "#B91C1C",
-    "success": "#047857",
-    "warning": "#B45309",
-    "selection": "#DCE9FF",
-    "stripe": "#F8FAFD",
+    "muted": "#EEF0F5",
+    "border": "#DDE1EA",
+    "fg": "#1B1F2A",
+    "muted_fg": "#565F71",
+    "accent": "#4F53D9",
+    "accent_hover": "#4145C2",
+    "primary": "#4F53D9",
+    "primary_hover": "#4145C2",
+    "danger": "#C2362F",
+    "danger_hover": "#A62B25",
+    "success": "#12734A",
+    "warning": "#8A5208",
+    "selection": "#E6E7FC",
+    "stripe": "#FFFFFF",
+    "danger_fg": "#B8322B",
+    "info": "#4347C9",
+    "disabled_fg": "#9BA3B3",
 }
 
 PALETTES: dict[str, dict[str, str]] = {
@@ -89,6 +97,73 @@ def enable_dpi_awareness() -> bool:
         pass
 
     return False
+
+
+def _style_title_bar(window: tk.Misc, dark: bool, background: str, foreground: str) -> None:
+    """Match the Windows title bar to the theme; older Windows versions ignore it."""
+    if os.name != "nt":
+        return
+    try:
+        user32, dwm = ctypes.WinDLL("user32"), ctypes.WinDLL("dwmapi")
+        user32.GetParent.restype = ctypes.c_void_p
+        user32.GetParent.argtypes = [ctypes.c_void_p]
+        user32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_int] * 4 + [ctypes.c_uint]
+        dwm.DwmSetWindowAttribute.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
+        window.update_idletasks()
+        handle = user32.GetParent(window.winfo_id())
+        if not handle:
+            return
+
+        def colorref(value: str) -> int:
+            red, green, blue = (int(value[i : i + 2], 16) for i in (1, 3, 5))
+            return red | green << 8 | blue << 16
+
+        # 20 = dark mode, 35 = caption colour, 36 = caption text colour.
+        for attribute, value in ((20, int(dark)), (35, colorref(background)), (36, colorref(foreground))):
+            number = ctypes.c_int(value)
+            dwm.DwmSetWindowAttribute(handle, attribute, ctypes.byref(number), 4)
+        # Redraw the frame without moving, resizing, raising or focusing the window.
+        user32.SetWindowPos(handle, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)
+    except (AttributeError, OSError, tk.TclError):
+        pass
+
+
+def _fit_dialog_later(window: tk.Toplevel) -> None:
+    """Enlarge a dialog once if its fixed size would cut off content (e.g. at 125% scale)."""
+    if getattr(window, "_fit_scheduled", False):
+        return
+    window._fit_scheduled = True
+
+    def fit() -> None:
+        try:
+            window.update_idletasks()
+            width, height = window.winfo_width(), window.winfo_height()
+            max_width = window.winfo_screenwidth() - 40
+            max_height = window.winfo_screenheight() - 100
+            new_width = max(width, min(window.winfo_reqwidth(), max_width))
+            new_height = max(height, min(window.winfo_reqheight(), max_height))
+            if (new_width, new_height) == (width, height):
+                return
+            bottom = window.winfo_rooty() + new_height
+            limit = window.winfo_screenheight() - 60
+            if window.winfo_ismapped() and bottom > limit:
+                y = max(0, window.winfo_y() - (bottom - limit))
+                window.geometry(f"{new_width}x{new_height}+{window.winfo_x()}+{y}")
+            else:
+                window.geometry(f"{new_width}x{new_height}")
+        except tk.TclError:
+            pass
+
+    job = window.after_idle(fit)
+
+    def cancel(event: tk.Event) -> None:
+        if event.widget is window:
+            try:
+                window.after_cancel(job)
+            except tk.TclError:
+                pass
+
+    window.bind("<Destroy>", cancel, add="+")
 
 
 def _normalize_mode(mode: str) -> str:
@@ -177,9 +252,9 @@ class ThemeManager:
             "Card.TFrame",
             background=p["surface"],
             bordercolor=p["border"],
-            lightcolor=p["border"],
-            darkcolor=p["border"],
-            relief="solid",
+            lightcolor=p["surface"],
+            darkcolor=p["surface"],
+            relief="raised",
             borderwidth=1,
         )
         style.configure("Sidebar.TFrame", background=p["sidebar"])
@@ -192,9 +267,9 @@ class ThemeManager:
             "Kpi.TFrame",
             background=p["surface"],
             bordercolor=p["border"],
-            lightcolor=p["border"],
-            darkcolor=p["border"],
-            relief="solid",
+            lightcolor=p["surface"],
+            darkcolor=p["surface"],
+            relief="raised",
             borderwidth=1,
         )
 
@@ -268,12 +343,12 @@ class ThemeManager:
             background=p["muted"],
             foreground=p["fg"],
             bordercolor=p["border"],
-            lightcolor=p["border"],
-            darkcolor=p["border"],
+            lightcolor=p["muted"],
+            darkcolor=p["muted"],
             focuscolor=p["primary"],
-            font=("Segoe UI Semibold", 10),
-            padding=(12, 7),
-            relief="flat",
+            font=("Segoe UI", 10),
+            padding=(12, 6),
+            relief="raised",
             borderwidth=1,
         )
         style.map(
@@ -283,12 +358,14 @@ class ThemeManager:
                 ("pressed", p["border"]),
                 ("active", p["border"]),
             ],
-            foreground=[("disabled", p["muted_fg"])],
+            foreground=[("disabled", p["disabled_fg"])],
+            lightcolor=[("pressed", p["border"]), ("active", p["border"])],
+            darkcolor=[("pressed", p["border"]), ("active", p["border"])],
+            bordercolor=[("focus", p["primary"])],
         )
 
         button_variants = (
             ("Accent.TButton", p["accent"], p["accent_hover"]),
-            ("Primary.TButton", p["primary"], p["primary_hover"]),
             ("Danger.TButton", p["danger"], p["danger_hover"]),
         )
         for style_name, normal_bg, hover_bg in button_variants:
@@ -301,9 +378,9 @@ class ThemeManager:
                 darkcolor=normal_bg,
                 focuscolor=hover_bg,
                 font=("Segoe UI Semibold", 10),
-                padding=(12, 7),
-                relief="flat",
-                borderwidth=0,
+                padding=(12, 6),
+                relief="raised",
+                borderwidth=1,
             )
             style.map(
                 style_name,
@@ -313,10 +390,15 @@ class ThemeManager:
                     ("active", hover_bg),
                 ],
                 foreground=[
-                    ("disabled", p["muted_fg"]),
+                    ("disabled", p["disabled_fg"]),
                     ("active", "#FFFFFF"),
                     ("pressed", "#FFFFFF"),
                 ],
+                **{
+                    edge: [("disabled", p["muted"]), ("pressed", hover_bg), ("active", hover_bg)]
+                    for edge in ("lightcolor", "darkcolor")
+                },
+                bordercolor=[("disabled", p["border"]), ("focus", p["fg"]), ("active", hover_bg)],
             )
 
         style.configure(
@@ -391,7 +473,113 @@ class ThemeManager:
                 ("pressed", p["muted"]),
                 ("active", p["muted"]),
             ],
-            foreground=[("disabled", p["muted_fg"])],
+            foreground=[("disabled", p["disabled_fg"])],
+            lightcolor=[("active", p["muted"])],
+            darkcolor=[("active", p["muted"])],
+            bordercolor=[("focus", p["primary"]), ("active", p["muted"])],
+        )
+
+        # Secondary emphasis: tinted, so a screen keeps a single solid button.
+        style.configure(
+            "Primary.TButton",
+            background=p["selection"],
+            foreground=p["info"],
+            bordercolor=p["selection"],
+            lightcolor=p["selection"],
+            darkcolor=p["selection"],
+            focuscolor=p["selection"],
+            font=("Segoe UI Semibold", 10),
+            padding=(12, 6),
+            relief="raised",
+            borderwidth=1,
+        )
+        style.map(
+            "Primary.TButton",
+            background=[("disabled", p["muted"]), ("active", p["primary"])],
+            foreground=[("disabled", p["disabled_fg"]), ("active", "#FFFFFF")],
+            lightcolor=[("disabled", p["muted"]), ("active", p["primary"])],
+            darkcolor=[("disabled", p["muted"]), ("active", p["primary"])],
+            bordercolor=[("disabled", p["border"]), ("focus", p["primary"]), ("active", p["primary"])],
+        )
+
+        # Filter chips: a pressed-in chip marks the filter in use.
+        for chip_style, chip_bg, chip_fg, chip_edge in (
+            ("Chip.TButton", p["surface"], p["muted_fg"], p["border"]),
+            ("ChipActive.TButton", p["selection"], p["fg"], p["primary"]),
+        ):
+            hover = p["selection"] if chip_style == "ChipActive.TButton" else p["muted"]
+            style.configure(
+                chip_style,
+                background=chip_bg,
+                foreground=chip_fg,
+                bordercolor=chip_edge,
+                lightcolor=chip_bg,
+                darkcolor=chip_bg,
+                focuscolor=chip_bg,
+                font=("Segoe UI", 10),
+                padding=(10, 5),
+                width=-1,
+                relief="raised",
+                borderwidth=1,
+            )
+            style.map(
+                chip_style,
+                background=[("active", hover)],
+                foreground=[("active", p["fg"])],
+                lightcolor=[("active", hover)],
+                darkcolor=[("active", hover)],
+                bordercolor=[("focus", p["primary"])],
+            )
+
+        # Square icon buttons, on the window background and on a card.
+        for icon_style, icon_bg in (("Icon.TButton", p["bg"]), ("CardIcon.TButton", p["surface"])):
+            style.configure(
+                icon_style,
+                background=icon_bg,
+                foreground=p["muted_fg"],
+                bordercolor=icon_bg,
+                lightcolor=icon_bg,
+                darkcolor=icon_bg,
+                focuscolor=icon_bg,
+                padding=(7, 7),
+                width=-1,
+                anchor="center",
+                relief="raised",
+                borderwidth=1,
+            )
+            style.map(
+                icon_style,
+                background=[("disabled", icon_bg), ("active", p["muted"])],
+                foreground=[("disabled", p["disabled_fg"]), ("active", p["fg"])],
+                lightcolor=[("active", p["muted"])],
+                darkcolor=[("active", p["muted"])],
+                bordercolor=[("focus", p["primary"]), ("active", p["muted"])],
+            )
+
+        style.configure(
+            "SidebarSection.TButton",
+            background=p["sidebar"],
+            foreground=p["muted_fg"],
+            bordercolor=p["sidebar"],
+            lightcolor=p["sidebar"],
+            darkcolor=p["sidebar"],
+            focuscolor=p["sidebar"],
+            font=("Segoe UI Semibold", 9),
+            padding=(8, 5),
+            anchor="w",
+            relief="flat",
+            borderwidth=0,
+        )
+        style.map(
+            "SidebarSection.TButton",
+            background=[("active", p["muted"])],
+            foreground=[("active", p["fg"])],
+        )
+        style.configure(
+            "CardTitle.TLabel", background=p["surface"], foreground=p["fg"], font=("Segoe UI Semibold", 13)
+        )
+        style.configure(
+            "Placeholder.TLabel", background=p["surface"], foreground=p["muted_fg"], font=("Segoe UI", 10)
         )
 
         # Inputs
@@ -401,28 +589,30 @@ class ThemeManager:
             foreground=p["fg"],
             insertcolor=p["fg"],
             bordercolor=p["border"],
-            lightcolor=p["border"],
-            darkcolor=p["border"],
+            lightcolor=p["surface"],
+            darkcolor=p["surface"],
             selectbackground=p["selection"],
             selectforeground=p["fg"],
             padding=(8, 6),
         )
         style.map(
             "TEntry",
-            bordercolor=[("focus", p["primary"]), ("disabled", p["muted"])],
-            fieldbackground=[("disabled", p["muted"])],
+            bordercolor=[("focus", p["primary"])],
+            background=[("readonly", p["surface"])],
+            lightcolor=[("focus", p["surface"]), ("disabled", p["muted"]), ("readonly", p["muted"])],
+            fieldbackground=[("disabled", p["muted"]), ("readonly", p["muted"])],
             foreground=[("disabled", p["muted_fg"])],
         )
 
         style.configure(
             "TCombobox",
             fieldbackground=p["surface"],
-            background=p["muted"],
+            background=p["surface"],
             foreground=p["fg"],
-            arrowcolor=p["fg"],
+            arrowcolor=p["muted_fg"],
             bordercolor=p["border"],
-            lightcolor=p["border"],
-            darkcolor=p["border"],
+            lightcolor=p["surface"],
+            darkcolor=p["surface"],
             selectbackground=p["selection"],
             selectforeground=p["fg"],
             padding=(8, 5),
@@ -431,8 +621,33 @@ class ThemeManager:
             "TCombobox",
             fieldbackground=[("readonly", p["surface"]), ("disabled", p["muted"])],
             foreground=[("readonly", p["fg"]), ("disabled", p["muted_fg"])],
-            background=[("active", p["border"])],
+            background=[("active", p["muted"])],
+            arrowcolor=[("disabled", p["disabled_fg"]), ("active", p["fg"])],
             bordercolor=[("focus", p["primary"])],
+            lightcolor=[("focus", p["surface"])],
+        )
+
+        style.configure(
+            "TSpinbox",
+            fieldbackground=p["surface"],
+            background=p["surface"],
+            foreground=p["fg"],
+            insertcolor=p["fg"],
+            arrowcolor=p["muted_fg"],
+            bordercolor=p["border"],
+            lightcolor=p["surface"],
+            darkcolor=p["surface"],
+            selectbackground=p["primary"],
+            selectforeground="#FFFFFF",
+            padding=(8, 5),
+            arrowsize=11,
+        )
+        style.map(
+            "TSpinbox",
+            background=[("readonly", p["surface"])],
+            bordercolor=[("focus", p["primary"])],
+            fieldbackground=[("disabled", p["muted"]), ("readonly", p["surface"])],
+            foreground=[("disabled", p["disabled_fg"])],
         )
 
         # Treeview
@@ -442,8 +657,8 @@ class ThemeManager:
             fieldbackground=p["surface"],
             foreground=p["fg"],
             bordercolor=p["border"],
-            lightcolor=p["border"],
-            darkcolor=p["border"],
+            lightcolor=p["surface"],
+            darkcolor=p["surface"],
             rowheight=38,
             borderwidth=0,
             font=("Segoe UI", 10),
@@ -458,12 +673,12 @@ class ThemeManager:
             "Treeview.Heading",
             background=p["muted"],
             foreground=p["muted_fg"],
-            bordercolor=p["border"],
+            bordercolor=p["muted"],
             lightcolor=p["muted"],
-            darkcolor=p["border"],
+            darkcolor=p["muted"],
             relief="flat",
             font=("Segoe UI Semibold", 9),
-            padding=(8, 9),
+            padding=(4, 8),
         )
         style.map(
             "Treeview.Heading",
@@ -476,41 +691,61 @@ class ThemeManager:
             "TNotebook",
             background=p["bg"],
             bordercolor=p["border"],
-            lightcolor=p["border"],
-            darkcolor=p["border"],
+            lightcolor=p["bg"],
+            darkcolor=p["bg"],
             tabmargins=(0, 0, 0, 0),
         )
         style.configure(
             "TNotebook.Tab",
-            background=p["muted"],
+            background=p["bg"],
             foreground=p["muted_fg"],
-            bordercolor=p["border"],
-            lightcolor=p["muted"],
-            darkcolor=p["border"],
+            bordercolor=p["bg"],
+            lightcolor=p["bg"],
+            darkcolor=p["bg"],
             padding=(14, 8),
-            font=("Segoe UI Semibold", 9),
+            font=("Segoe UI Semibold", 10),
         )
         style.map(
             "TNotebook.Tab",
-            background=[("selected", p["surface"]), ("active", p["surface"])],
+            background=[("selected", p["selection"]), ("active", p["muted"])],
             foreground=[("selected", p["fg"]), ("active", p["fg"])],
-            expand=[("selected", (1, 1, 1, 0))],
+            bordercolor=[("selected", p["selection"]), ("active", p["muted"])],
+            lightcolor=[("selected", p["selection"]), ("active", p["muted"])],
+            darkcolor=[("selected", p["selection"]), ("active", p["muted"])],
+            padding=[("selected", (14, 8))],
+            expand=[("selected", (0, 0, 0, 0))],
         )
 
         # Scrollbar
         style.configure(
             "TScrollbar",
-            background=p["muted"],
-            troughcolor=p["bg"],
-            bordercolor=p["bg"],
-            lightcolor=p["muted"],
-            darkcolor=p["muted"],
+            background=p["border"],
+            troughcolor=p["surface"],
+            bordercolor=p["surface"],
+            lightcolor=p["border"],
+            darkcolor=p["border"],
             arrowcolor=p["muted_fg"],
+            gripcount=0,
+            arrowsize=11,
             relief="flat",
         )
+        style.layout("Borderless.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+        # A slim bar without arrow buttons; the wheel and dragging still work.
+        for orient, side in (("Vertical", "ns"), ("Horizontal", "we")):
+            style.layout(
+                f"{orient}.TScrollbar",
+                [
+                    (
+                        f"{orient}.Scrollbar.trough",
+                        {"sticky": side, "children": [(f"{orient}.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]},
+                    )
+                ],
+            )
         style.map(
             "TScrollbar",
-            background=[("active", p["border"]), ("pressed", p["muted_fg"])],
+            background=[("disabled", p["surface"]), ("pressed", p["muted_fg"]), ("active", p["disabled_fg"])],
+            lightcolor=[("disabled", p["surface"])],
+            darkcolor=[("disabled", p["surface"])],
         )
 
         # Checkbutton & Radiobutton
@@ -534,30 +769,72 @@ class ThemeManager:
             style.configure(f"Card.{choice_style}", background=p["surface"])
             style.map(f"Card.{choice_style}", background=[("active", p["surface"])])
 
+        self._draw_check_boxes(style)
+
         # Labelframe & Separator
         style.configure(
             "TLabelframe",
-            background=p["surface"],
+            background=p["bg"],
             bordercolor=p["border"],
-            lightcolor=p["border"],
-            darkcolor=p["border"],
-            relief="solid",
+            lightcolor=p["bg"],
+            darkcolor=p["bg"],
+            relief="raised",
             borderwidth=1,
         )
         style.configure(
             "TLabelframe.Label",
-            background=p["surface"],
+            background=p["bg"],
             foreground=p["fg"],
             font=("Segoe UI Semibold", 10),
         )
         style.configure("TSeparator", background=p["border"])
+
+    def _draw_check_boxes(self, style: ttk.Style) -> None:
+        """Replace clam's crossed box with a tick; keep clam's box if it cannot be drawn."""
+        p = self.palette
+        element = f"{self._mode}Check.indicator"
+        root = style.master
+        empty = ui_icons.check_box(root, 15, p["surface"], p["muted_fg"], None)
+        if empty is None:
+            return
+        if element not in style.element_names():
+            ticked = ui_icons.check_box(root, 15, p["primary"], p["primary"], "#FFFFFF")
+            off = ui_icons.check_box(root, 15, p["muted"], p["border"], None)
+            off_ticked = ui_icons.check_box(root, 15, p["muted"], p["border"], p["disabled_fg"])
+            style.element_create(
+                element,
+                "image",
+                empty,
+                ("disabled", "selected", off_ticked),
+                ("disabled", off),
+                ("selected", ticked),
+                sticky="w",
+            )
+        style.layout(
+            "TCheckbutton",
+            [
+                (
+                    "Checkbutton.padding",
+                    {
+                        "sticky": "nswe",
+                        "children": [
+                            (element, {"side": "left", "sticky": ""}),
+                            (
+                                "Checkbutton.focus",
+                                {"side": "left", "sticky": "w", "children": [("Checkbutton.label", {"sticky": "nswe"})]},
+                            ),
+                        ],
+                    },
+                )
+            ],
+        )
 
     def configure_treeview(self, tree: ttk.Treeview) -> None:
         """Apply semantic status and zebra-stripe tags on a ttk.Treeview."""
         p = self.palette
         tag_styles: dict[str, dict[str, str]] = {
             "running": {"foreground": p["success"]},
-            "proxy_error": {"foreground": p["danger"]},
+            "proxy_error": {"foreground": p["danger_fg"]},
             "attention": {"foreground": p["warning"]},
             "ready": {"foreground": p["fg"]},
             "even": {"background": p["surface"]},
@@ -599,10 +876,22 @@ class ThemeManager:
         try:
             if isinstance(widget, ttk.Treeview):
                 self.configure_treeview(widget)
+                for column in widget.cget("columns") or ():
+                    widget.heading(column, anchor=str(widget.column(column, "anchor")))
+                return
+
+            if isinstance(widget, (ttk.Label, ttk.Checkbutton, ttk.Radiobutton)):
+                # A plain label on a card would otherwise show a patch of window colour.
+                parent_style = str(widget.master.cget("style")) if isinstance(widget.master, ttk.Frame) else ""
+                if not str(widget.cget("style")) and parent_style in ("Card.TFrame", "Surface.TFrame"):
+                    widget.configure(style=f"Card.{widget.winfo_class()}")
                 return
 
             if isinstance(widget, (tk.Tk, tk.Toplevel)):
                 widget.configure(background=p["bg"])
+                _style_title_bar(widget, self._mode == "dark", p["sidebar"], p["fg"])
+                if isinstance(widget, tk.Toplevel):
+                    _fit_dialog_later(widget)
                 self._theme_attached_menu(widget, visited)
             elif isinstance(widget, tk.Text):
                 widget.configure(
@@ -613,8 +902,9 @@ class ThemeManager:
                     selectforeground=p["fg"],
                     highlightbackground=p["border"],
                     highlightcolor=p["primary"],
-                    relief="solid",
-                    borderwidth=1,
+                    relief="flat",
+                    borderwidth=0,
+                    highlightthickness=1,
                 )
             elif isinstance(widget, tk.Listbox):
                 widget.configure(
@@ -625,12 +915,13 @@ class ThemeManager:
                     highlightbackground=p["border"],
                     highlightcolor=p["primary"],
                     activestyle="none",
-                    relief="solid",
-                    borderwidth=1,
+                    relief="flat",
+                    borderwidth=0,
+                    highlightthickness=1,
                 )
             elif isinstance(widget, tk.Canvas):
                 widget.configure(
-                    background=p["bg"],
+                    background=p[getattr(widget, "theme_role", "bg")],
                     highlightbackground=p["border"],
                     highlightcolor=p["bg"],
                 )
@@ -642,7 +933,7 @@ class ThemeManager:
                     activeforeground=p["fg"],
                     selectcolor=p["accent"],
                     disabledforeground=p["muted_fg"],
-                    relief="flat",
+                    relief="raised",
                     borderwidth=1,
                 )
                 self._theme_submenu_entries(widget, visited)

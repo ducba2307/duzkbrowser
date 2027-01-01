@@ -7,9 +7,11 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Callable
 
+import ui_icons
+
 
 DEFAULT_KPI_CARDS: tuple[tuple[str, str], ...] = (
-    ("total", "Tổng hồ sơ"),
+    ("total", "Tất cả"),
     ("running", "Đang mở"),
     ("proxy_error", "Proxy lỗi"),
     ("attention", "Cần chú ý"),
@@ -94,8 +96,119 @@ def _format_screen_override(profile: dict) -> str:
     return f"{base} ({', '.join(extras)})" if extras else base
 
 
+def _style_icon(widget: tk.Misc, name: str, style_name: str, size: int = 16) -> tuple | str:
+    """Return a ttk image spec for *name* in the style's own text colours, or ''."""
+    style = ttk.Style(widget)
+    normal = ui_icons.icon(widget, name, size, str(style.lookup(style_name, "foreground")))
+    if normal is None:
+        return ""
+    spec: list = [normal]
+    for state in ("disabled", "active"):
+        color = str(style.lookup(style_name, "foreground", (state,)))
+        image = ui_icons.icon(widget, name, size, color)
+        if image is not None:
+            spec += [state, image]
+    return tuple(spec)
+
+
+def set_button_icon(button: ttk.Button, name: str, size: int = 16, icon_only: bool = False) -> None:
+    """Put a line icon on a button; the text stays as the label and as the fallback."""
+    spec = _style_icon(button, name, str(button.cget("style") or "TButton"), size)
+    compound = ("image" if icon_only else "left") if spec else "none"
+    button.configure(image=spec, compound=compound)
+
+
+class Tooltip:
+    """Small hint shown after a short hover, mainly for icon-only buttons."""
+
+    def __init__(self, widget: tk.Misc, text: str) -> None:
+        self.widget = widget
+        self.text = text
+        self._job: str | None = None
+        self._tip: tk.Toplevel | None = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        for event in ("<Leave>", "<ButtonPress>", "<Destroy>"):
+            widget.bind(event, self._hide, add="+")
+
+    def _schedule(self, _event=None) -> None:
+        self._hide()
+        self._job = self.widget.after(500, self._show)
+
+    def _show(self) -> None:
+        self._job = None
+        try:
+            tip = tk.Toplevel(self.widget)
+            tip.wm_overrideredirect(True)
+            x = self.widget.winfo_rootx()
+            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+            ttk.Label(tip, text=self.text, style="Pill.TLabel").pack()
+            tip.wm_geometry(f"+{x}+{y}")
+            self._tip = tip
+        except tk.TclError:
+            pass
+
+    def _hide(self, _event=None) -> None:
+        try:
+            if self._job is not None:
+                self.widget.after_cancel(self._job)
+            if self._tip is not None:
+                self._tip.destroy()
+        except tk.TclError:
+            pass
+        self._job = self._tip = None
+
+
+class ScrollArea(ttk.Frame):
+    """Vertical scrolling container; the bar appears only when content overflows."""
+
+    def __init__(self, parent, style: str, theme_role: str, padding=0) -> None:
+        super().__init__(parent, style=style)
+        self.canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0, width=1, height=1)
+        self.canvas.theme_role = theme_role
+        self.canvas.configure(background=str(ttk.Style(self).lookup(style, "background")) or None)
+        self._bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self._on_scroll)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.inner = ttk.Frame(self.canvas, style=style, padding=padding)
+        self._window = self.canvas.create_window(0, 0, anchor="nw", window=self.inner)
+        self.inner.bind("<Configure>", lambda _e: self._sync())
+        self.canvas.bind("<Configure>", lambda e: (self.canvas.itemconfigure(self._window, width=e.width), self._sync()))
+        # A shared bind tag lets the wheel work over every child without a global binding.
+        self._wheel_tag = f"Wheel{self}"
+        self.bind_class(self._wheel_tag, "<MouseWheel>", self._on_wheel)
+
+    def _tag_children(self, widget: tk.Misc) -> None:
+        tags = widget.bindtags()
+        if self._wheel_tag not in tags:
+            widget.bindtags((*tags, self._wheel_tag))
+        for child in widget.winfo_children():
+            self._tag_children(child)
+
+    def _sync(self) -> None:
+        self._tag_children(self.canvas)
+        self.canvas.configure(scrollregion=(0, 0, self.inner.winfo_reqwidth(), self.inner.winfo_reqheight()))
+
+    def _overflows(self) -> bool:
+        return self.inner.winfo_reqheight() > self.canvas.winfo_height() > 1
+
+    def _on_scroll(self, first: str, last: str) -> None:
+        self._bar.set(first, last)
+        if self._overflows():
+            if not self._bar.winfo_manager():
+                self._bar.pack(side="right", fill="y", before=self.canvas)
+        elif self._bar.winfo_manager():
+            self._bar.pack_forget()
+
+    def _on_wheel(self, event: tk.Event) -> None:
+        if self._overflows():
+            self.canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+
+    def refresh_background(self, style: str) -> None:
+        self.canvas.configure(background=str(ttk.Style(self).lookup(style, "background")))
+
+
 class SidebarNav(ttk.Frame):
-    """Collapsible enterprise left navigation rail with grouped sections and badges."""
+    """Collapsible left navigation rail with foldable sections and badges."""
 
     EXPANDED_WIDTH = 220
     COLLAPSED_WIDTH = 56
@@ -111,9 +224,12 @@ class SidebarNav(ttk.Frame):
         expanded_width: int = EXPANDED_WIDTH,
         collapsed_width: int = COLLAPSED_WIDTH,
         on_toggle_collapse: Callable[[bool], None] | None = None,
+        folded_sections: tuple[str, ...] = (),
         **kwargs,
     ):
         kwargs.setdefault("style", "Sidebar.TFrame")
+        self._foldable = {str(name) for name in folded_sections}
+        self._folded = set(self._foldable)
         self._expanded_width = int(expanded_width)
         self._collapsed_width = int(collapsed_width)
         self._collapsed = bool(collapsed)
@@ -138,22 +254,19 @@ class SidebarNav(ttk.Frame):
         self.title_label = ttk.Label(
             self._header,
             text=self._title_text,
-            style="Sidebar.TLabel",
-            font=("Segoe UI Semibold", 11),
+            style="CardTitle.TLabel",
         )
         self.toggle_button = ttk.Button(
             self._header,
             text="▶" if self._collapsed else "◀",
-            style="Sidebar.TButton",
-            width=3,
+            style="CardIcon.TButton",
             command=self.toggle_collapsed,
         )
+        Tooltip(self.toggle_button, "Thu gọn / mở rộng menu")
 
-        self._sep = ttk.Separator(self, orient="horizontal")
-        self._sep.pack(fill="x", padx=8, pady=(0, 6))
-
-        self._nav_container = ttk.Frame(self, style="Sidebar.TFrame", padding=(6, 4))
-        self._nav_container.pack(fill="both", expand=True)
+        self._scroll = ScrollArea(self, "Sidebar.TFrame", "sidebar", padding=(8, 0, 8, 8))
+        self._scroll.pack(fill="both", expand=True)
+        self._nav_container = self._scroll.inner
 
         self.set_items(items or [])
         self._apply_layout_state()
@@ -178,12 +291,15 @@ class SidebarNav(ttk.Frame):
             section = item.get("section")
             section_text = str(section).strip() if section else ""
             if section_text and section_text != last_section:
-                sec_lbl = ttk.Label(
-                    self._nav_container,
-                    text=section_text.upper(),
-                    style="Sidebar.TLabel",
-                    font=("Segoe UI Semibold", 8),
-                )
+                if section_text in self._foldable:
+                    sec_lbl = ttk.Button(
+                        self._nav_container,
+                        style="SidebarSection.TButton",
+                        command=lambda s=section_text: self.toggle_section(s),
+                    )
+                else:
+                    sec_lbl = ttk.Label(self._nav_container, text=section_text, style="Sidebar.TLabel")
+                sec_lbl.section_name = section_text
                 self._layout_entries.append(("section", sec_lbl))
                 last_section = section_text
 
@@ -198,7 +314,17 @@ class SidebarNav(ttk.Frame):
 
         self._apply_layout_state()
 
+    def toggle_section(self, section: str) -> None:
+        """Fold or unfold a foldable section."""
+        self._folded ^= {section}
+        self._apply_layout_state()
+
+    def _section_of(self, key: str) -> str:
+        return str(self._item_by_key.get(key, {}).get("section") or "").strip()
+
     def _format_button_text(self, item: dict) -> str:
+        if str(item.get("icon") or "") in ui_icons.GLYPHS:
+            item = {**item, "icon": ""}
         icon = str(item.get("icon") or "").strip()
         label = str(item.get("label") or item.get("key") or "").strip()
         badge = item.get("badge")
@@ -222,10 +348,12 @@ class SidebarNav(ttk.Frame):
         self.toggle_button.pack_forget()
         if self._collapsed:
             self.toggle_button.configure(text="▶")
+            set_button_icon(self.toggle_button, "chevron_right", 12, icon_only=True)
             self.toggle_button.pack(anchor="center")
         else:
             self.title_label.pack(side="left", anchor="w")
             self.toggle_button.configure(text="◀")
+            set_button_icon(self.toggle_button, "chevron_left", 12, icon_only=True)
             self.toggle_button.pack(side="right", anchor="e")
 
         for kind, payload in self._layout_entries:
@@ -237,13 +365,33 @@ class SidebarNav(ttk.Frame):
 
         for kind, payload in self._layout_entries:
             if kind == "section":
-                if not self._collapsed:
-                    payload.pack(fill="x", anchor="w", padx=6, pady=(10, 3))
+                if self._collapsed:
+                    continue
+                name = payload.section_name
+                if name in self._foldable:
+                    count = sum(self._section_of(key) == name for key in self._item_by_key)
+                    payload.configure(text=f" {name} ({count})")
+                    chevron = "chevron_right" if name in self._folded else "chevron_down"
+                    set_button_icon(payload, chevron, 10)
+                    payload.pack(fill="x", pady=(10, 2))
+                else:
+                    payload.pack(fill="x", anchor="w", padx=8, pady=(12, 4))
             else:
                 key, btn = payload
                 item = self._item_by_key.get(key, {})
                 btn.configure(text=self._format_button_text(item))
-                btn.pack(fill="x", pady=2)
+                self._paint_icon(key)
+                if self._collapsed or self._section_of(key) not in self._folded:
+                    btn.pack(fill="x", pady=1)
+
+    def _paint_icon(self, key: str) -> None:
+        name = str(self._item_by_key.get(key, {}).get("icon") or "")
+        if name not in ui_icons.GLYPHS:
+            return
+        button = self._buttons[key]
+        set_button_icon(button, name, icon_only=self._collapsed)
+        if not self._collapsed and button.cget("image"):
+            button.configure(text=f"  {self._format_button_text(self._item_by_key[key])}")
 
     def _handle_select(self, key: str) -> None:
         self.set_active(key)
@@ -255,6 +403,7 @@ class SidebarNav(ttk.Frame):
         self._active_key = key
         for item_key, btn in self._buttons.items():
             btn.configure(style="SidebarActive.TButton" if item_key == key else "Sidebar.TButton")
+            self._paint_icon(item_key)
 
     def get_active(self) -> str | None:
         """Return the currently active item key."""
@@ -270,6 +419,7 @@ class SidebarNav(ttk.Frame):
         btn = self._buttons.get(key)
         if btn is not None:
             btn.configure(text=self._format_button_text(item))
+            self._paint_icon(key)
 
     def get_badge(self, key: str) -> str | None:
         """Return the current badge text for an item, or None."""
@@ -296,12 +446,14 @@ class SidebarNav(ttk.Frame):
         return self._collapsed
 
     def apply_palette(self, palette: dict | None) -> None:
-        """Accept theme palette updates; styling comes from ttk styles."""
+        """Redraw icons after a theme change; other colours come from ttk styles."""
         self._palette = dict(palette) if palette else None
+        self._scroll.refresh_background("Sidebar.TFrame")
+        self._apply_layout_state()
 
 
 class KpiStrip(ttk.Frame):
-    """Uniform 4-column clickable KPI summary strip."""
+    """Row of filter chips, each showing how many profiles it would list."""
 
     def __init__(
         self,
@@ -315,33 +467,30 @@ class KpiStrip(ttk.Frame):
         self._on_select_filter = on_select_filter
         self._card_specs = tuple(cards) if cards else DEFAULT_KPI_CARDS
         self._palette: dict | None = None
+        self._titles = dict(self._card_specs)
 
-        self.cards: dict[str, ttk.Frame] = {}
+        self.cards: dict[str, ttk.Button] = {}
         self.count_vars: dict[str, tk.StringVar] = {}
-        self.value_labels: dict[str, ttk.Label] = {}
-        self.caption_labels: dict[str, ttk.Label] = {}
-
-        for col in range(len(self._card_specs)):
-            self.columnconfigure(col, weight=1, uniform="kpi")
 
         for idx, (key, title) in enumerate(self._card_specs):
-            card = ttk.Frame(self, style="Card.TFrame", padding=(14, 10), cursor="hand2")
-            card.grid(row=0, column=idx, sticky="nsew", padx=(0 if idx == 0 else 8, 0))
-
-            var = tk.StringVar(value="0")
-            val_lbl = ttk.Label(card, textvariable=var, style="KpiValue.TLabel", cursor="hand2")
-            val_lbl.pack(anchor="w")
-
-            cap_lbl = ttk.Label(card, text=title, style="KpiLabel.TLabel", cursor="hand2")
-            cap_lbl.pack(anchor="w", pady=(2, 0))
-
-            for widget in (card, val_lbl, cap_lbl):
-                widget.bind("<Button-1>", lambda _event, k=key: self._handle_click(k))
-
-            self.cards[key] = card
+            var = tk.StringVar(master=self, value="0")
+            chip = ttk.Button(
+                self, text=f"{title}  0", style="Chip.TButton", command=lambda k=key: self._handle_click(k)
+            )
+            chip.pack(side="left", padx=(0 if idx == 0 else 6, 0))
+            var.trace_add("write", lambda *_a, k=key: self._render(k))
+            self.cards[key] = chip
             self.count_vars[key] = var
-            self.value_labels[key] = val_lbl
-            self.caption_labels[key] = cap_lbl
+        if self._card_specs:
+            self.set_active(self._card_specs[0][0])
+
+    def _render(self, key: str) -> None:
+        self.cards[key].configure(text=f"{self._titles[key]}  {self.count_vars[key].get()}")
+
+    def set_active(self, key: str | None) -> None:
+        """Mark the chip whose filter is in use, or none."""
+        for chip_key, chip in self.cards.items():
+            chip.configure(style="ChipActive.TButton" if chip_key == key else "Chip.TButton")
 
     def _handle_click(self, key: str) -> None:
         if callable(self._on_select_filter):
@@ -379,7 +528,7 @@ class KpiStrip(ttk.Frame):
 
 
 class ProfileInspector(ttk.Frame):
-    """Collapsible right-side detail drawer showing specs for the selected profile."""
+    """Right-side panel with the selected profile's main action and details."""
 
     DEFAULT_WIDTH = 300
 
@@ -403,6 +552,9 @@ class ProfileInspector(ttk.Frame):
         ("extensions", "Extensions"),
         ("notes", "Ghi chú"),
     )
+    _HEADER_KEYS = frozenset({"name", "status", "platform"})
+    _TECH_KEYS = frozenset({"id", "fingerprint_seed", "gpu", "hardware", "screen", "extensions"})
+    _RUNNING = frozenset({"Đang mở", "Đang chạy", "Đang đóng"})
 
     def __init__(
         self,
@@ -411,6 +563,7 @@ class ProfileInspector(ttk.Frame):
         on_edit: Callable[[], None] | None = None,
         on_close: Callable[[], None] | None = None,
         on_copy_2fa: Callable[[], None] | None = None,
+        on_more: Callable[[tk.Misc], None] | None = None,
         width: int = DEFAULT_WIDTH,
         collapsed: bool = False,
         **kwargs,
@@ -427,83 +580,80 @@ class ProfileInspector(ttk.Frame):
         self._on_edit = on_edit
         self._on_close = on_close
         self._on_copy_2fa = on_copy_2fa
+        self._on_more = on_more
         self._profile: dict | None = None
         self._palette: dict | None = None
 
-        self._body = ttk.Frame(self, style="Surface.TFrame", padding=(12, 12))
+        self._body = ttk.Frame(self, style="Surface.TFrame", padding=(14, 12, 4, 12))
         if not self._collapsed:
             self._body.pack(fill="both", expand=True)
+        wrap_px = max(160, self._drawer_width - 52)
 
+        self._title_var = tk.StringVar(master=self)
+        self._meta_var = tk.StringVar(master=self)
         header = ttk.Frame(self._body, style="Surface.TFrame")
-        header.pack(fill="x", pady=(0, 8))
-        ttk.Label(header, text="Chi tiết hồ sơ", style="Card.TLabel", font=("Segoe UI Semibold", 12)).pack(side="left", anchor="w")
+        header.pack(fill="x", padx=(0, 10))
         self.close_button = ttk.Button(
-            header,
-            text="Đóng panel",
-            style="Ghost.TButton",
-            command=self._handle_close,
+            header, text="Đóng panel", style="CardIcon.TButton", command=self._handle_close
         )
-        self.close_button.pack(side="right", anchor="e")
+        self.close_button.pack(side="right", anchor="n")
+        Tooltip(self.close_button, "Ẩn khung chi tiết")
+        ttk.Label(
+            header, textvariable=self._title_var, style="CardTitle.TLabel", wraplength=wrap_px - 36, justify="left"
+        ).pack(side="left", anchor="w")
+        self._meta_label = ttk.Label(self._body, textvariable=self._meta_var, style="KpiLabel.TLabel")
+        self._meta_label.pack(fill="x", anchor="w", pady=(2, 0))
 
-        actions = ttk.Frame(self._body, style="Surface.TFrame")
-        actions.pack(fill="x", pady=(0, 8))
+        self._actions = ttk.Frame(self._body, style="Surface.TFrame")
+        self._actions.pack(fill="x", pady=(12, 10), padx=(0, 10))
         self.open_button = ttk.Button(
-            actions,
-            text="Mở / Đóng",
-            style="Accent.TButton",
-            command=self._handle_open,
+            self._actions, text="Mở trình duyệt", style="Accent.TButton", command=self._handle_open
         )
-        self.open_button.pack(side="left", fill="x", expand=True, padx=(0, 4))
-        self.edit_button = ttk.Button(
-            actions,
-            text="Sửa",
-            style="TButton",
-            command=self._handle_edit,
-        )
-        self.edit_button.pack(side="left", fill="x", expand=True, padx=(0, 4))
-        self.copy_2fa_button = ttk.Button(
-            actions,
-            text="Copy 2FA",
-            style="TButton",
-            command=self._handle_copy_2fa,
-        )
-        self.copy_2fa_button.pack(side="left", fill="x", expand=True)
+        self.open_button.pack(fill="x", pady=(0, 6))
+        self.edit_button = ttk.Button(self._actions, text="Sửa", width=-1, command=self._handle_edit)
+        self.edit_button.pack(side="left", fill="x", expand=True)
+        self.copy_2fa_button = ttk.Button(self._actions, text="Copy 2FA", width=-1, command=self._handle_copy_2fa)
+        self.copy_2fa_button.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        self.more_button = ttk.Button(self._actions, text="⋯", width=-1, command=self._handle_more)
+        Tooltip(self.more_button, "Thao tác khác")
+        if callable(self._on_more):
+            self.more_button.pack(side="left", padx=(6, 0))
 
-        ttk.Separator(self._body, orient="horizontal").pack(fill="x", pady=(0, 8))
-
-        self._empty_var = tk.StringVar(value="Chưa chọn hồ sơ")
+        self._empty_var = tk.StringVar(master=self, value="Chưa chọn hồ sơ")
         self.empty_label = ttk.Label(
-            self._body,
-            textvariable=self._empty_var,
-            style="CardMuted.TLabel",
-            wraplength=max(160, self._drawer_width - 32),
-            justify="left",
+            self._body, textvariable=self._empty_var, style="KpiLabel.TLabel", wraplength=wrap_px, justify="left"
         )
         self.empty_label.pack(fill="x", anchor="w", pady=(0, 8))
 
-        self._fields_frame = ttk.Frame(self._body, style="Surface.TFrame")
-        self._fields_frame.pack(fill="both", expand=True)
+        self._scroll = ScrollArea(self._body, "Surface.TFrame", "surface", padding=(0, 0, 8, 0))
+        self._scroll.pack(fill="both", expand=True)
+        self._fields_frame = ttk.Frame(self._scroll.inner, style="Surface.TFrame")
+        self._fields_frame.pack(fill="x")
+        self.tech_button = ttk.Button(
+            self._scroll.inner, text=" Vân tay và phần cứng", style="SidebarSection.TButton", command=self._toggle_tech
+        )
+        self.tech_button.pack(fill="x", pady=(8, 4))
+        self._tech_frame = ttk.Frame(self._scroll.inner, style="Surface.TFrame")
 
         self._field_vars: dict[str, tk.StringVar] = {}
         self._value_labels: dict[str, ttk.Label] = {}
-        wrap_px = max(160, self._drawer_width - 36)
+        self._rows: dict[str, ttk.Frame] = {}
 
         for key, label in self._FIELD_SPECS:
-            row = ttk.Frame(self._fields_frame, style="Surface.TFrame")
-            row.pack(fill="x", pady=(0, 3))
-            ttk.Label(row, text=label, style="CardMuted.TLabel").pack(anchor="w")
-            var = tk.StringVar(value="—")
-            val_lbl = ttk.Label(
-                row,
-                textvariable=var,
-                style="Card.TLabel",
-                wraplength=wrap_px,
-                justify="left",
-            )
-            val_lbl.pack(anchor="w", fill="x")
+            var = tk.StringVar(master=self, value="—")
             self._field_vars[key] = var
+            if key in self._HEADER_KEYS:
+                continue
+            parent_frame = self._tech_frame if key in self._TECH_KEYS else self._fields_frame
+            row = ttk.Frame(parent_frame, style="Surface.TFrame")
+            row.pack(fill="x", pady=(0, 8))
+            ttk.Label(row, text=label, style="KpiLabel.TLabel").pack(anchor="w")
+            val_lbl = ttk.Label(row, textvariable=var, style="Card.TLabel", wraplength=wrap_px, justify="left")
+            val_lbl.pack(anchor="w", fill="x")
+            self._rows[key] = row
             self._value_labels[key] = val_lbl
 
+        self._paint_icons()
         self.set_profile(None)
 
     def _handle_open(self) -> None:
@@ -517,6 +667,30 @@ class ProfileInspector(ttk.Frame):
     def _handle_copy_2fa(self) -> None:
         if callable(self._on_copy_2fa):
             self._on_copy_2fa()
+
+    def _handle_more(self) -> None:
+        if callable(self._on_more):
+            self._on_more(self.more_button)
+
+    def _toggle_tech(self) -> None:
+        if self._tech_frame.winfo_manager():
+            self._tech_frame.pack_forget()
+        else:
+            self._tech_frame.pack(fill="x", padx=(8, 0))
+        self._paint_icons()
+
+    def _paint_icons(self) -> None:
+        set_button_icon(self.close_button, "close", 12, icon_only=True)
+        set_button_icon(self.more_button, "more", 14, icon_only=True)
+        set_button_icon(self.tech_button, "chevron_down" if self._tech_frame.winfo_manager() else "chevron_right", 10)
+
+    def _show_filled_rows(self) -> None:
+        """Keep field order while leaving out rows that have nothing to say."""
+        for key, row in self._rows.items():
+            row.pack_forget()
+        for key, row in self._rows.items():
+            if self._field_vars[key].get() not in ("", "—"):
+                row.pack(fill="x", pady=(0, 8))
 
     def _handle_close(self) -> None:
         if callable(self._on_close):
@@ -534,9 +708,13 @@ class ProfileInspector(ttk.Frame):
         """Populate the inspector with a profile dict or switch to empty state on None."""
         if profile is None:
             self._profile = None
-            self._empty_var.set("Chưa chọn hồ sơ. Chọn một hồ sơ để xem thông số.")
+            self._title_var.set("Chi tiết hồ sơ")
+            self._meta_var.set("")
+            self._empty_var.set("Chưa chọn hồ sơ. Bấm vào một dòng trong danh sách để xem chi tiết và mở trình duyệt.")
             if not self.empty_label.winfo_manager():
-                self.empty_label.pack(fill="x", anchor="w", pady=(0, 8), before=self._fields_frame)
+                self.empty_label.pack(fill="x", anchor="w", pady=(0, 8), after=self._meta_label)
+            self._actions.pack_forget()
+            self._scroll.pack_forget()
             for key, var in self._field_vars.items():
                 var.set("0 (Không có)" if key == "extensions" else "—")
             self.open_button.configure(state="disabled")
@@ -547,6 +725,9 @@ class ProfileInspector(ttk.Frame):
         self._profile = dict(profile)
         self._empty_var.set("")
         self.empty_label.pack_forget()
+        if not self._actions.winfo_manager():
+            self._actions.pack(fill="x", pady=(12, 10), padx=(0, 10))
+            self._scroll.pack(fill="both", expand=True)
         self.open_button.configure(state="normal")
         self.edit_button.configure(state="normal")
         has_2fa = bool(str(profile.get("account_2fa_secret") or "").strip())
@@ -671,6 +852,10 @@ class ProfileInspector(ttk.Frame):
         for key, text in values.items():
             if key in self._field_vars:
                 self._field_vars[key].set(text)
+        self._title_var.set(name)
+        self._meta_var.set(f"{platform} · {status_text}")
+        self.open_button.configure(text="Đóng và lưu" if status_text in self._RUNNING else "Mở trình duyệt")
+        self._show_filled_rows()
 
     def get_profile(self) -> dict | None:
         """Return a shallow copy of the currently inspected profile, or None."""
@@ -699,13 +884,18 @@ class ProfileInspector(ttk.Frame):
         return self._collapsed
 
     def apply_palette(self, palette: dict | None) -> None:
-        """Accept theme palette updates; styling comes from ttk styles."""
+        """Redraw icons after a theme change; other colours come from ttk styles."""
         self._palette = dict(palette) if palette else None
+        self._scroll.refresh_background("Surface.TFrame")
+        self._paint_icons()
 
 
 __all__ = [
     "DEFAULT_KPI_CARDS",
     "KpiStrip",
     "ProfileInspector",
+    "ScrollArea",
     "SidebarNav",
+    "Tooltip",
+    "set_button_icon",
 ]

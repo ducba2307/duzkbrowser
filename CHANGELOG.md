@@ -2,6 +2,10 @@
 
 ## Chưa phát hành
 
+- **Giao diện**: Bảng màu Chàm mới cho cả giao diện tối và sáng; màu xanh, vàng, đỏ chỉ dùng cho trạng thái. Nút, khung, ô nhập và biểu tượng thống nhất ở mọi hộp thoại.
+- **Giao diện**: Màn hình chính có nút lọc nhanh kèm số lượng, nút "Bộ lọc" gom 4 ô lọc, chấm màu trạng thái và khung chi tiết luôn hiện. Cột tự ẩn bớt khi cửa sổ hẹp. Nhóm "Hệ thống" ở menu trái thu gọn được.
+- **Giao diện**: Phím tắt Ctrl+F (tìm), Ctrl+N (thêm hồ sơ), Enter (mở), F2 (sửa); danh sách trống có gợi ý bước tiếp theo.
+- **Sửa lỗi**: Chữ và nút trong hộp thoại không còn bị cắt; nhấp đúp tiêu đề cột không còn mở nhầm hồ sơ.
 - **Sửa lỗi**: Affiliate Clipper để trống điểm đánh giá khi không đọc được, không còn tự điền 4.8 sao.
 - **DuzkEngine**: Trên lõi fingerprint-chromium, trang web không còn đọc được biến mang tên app (`__duzkEngineRuntimeApplied`).
 - **Đổi tên**: Thay nốt tên cũ CloakBrowser bằng DuzkBrowser trong mã nguồn, log, tài liệu và địa chỉ MCP (`duzk://…`). Địa chỉ `cloak://…` cũ vẫn đọc được; hồ sơ và backup cũ không đổi.

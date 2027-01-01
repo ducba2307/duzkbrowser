@@ -115,7 +115,7 @@ class ContentAffiliateDialog(tk.Toplevel):
         prof_box_wrap.pack(side="right")
         self.refresh_all_btn = ttk.Button(
             prof_box_wrap,
-            text="🔄 Làm mới",
+            text="Làm mới",
             command=lambda: self._reload_all_stores(force=True),
         )
         self.refresh_all_btn.pack(side="left", padx=(0, 10))
@@ -376,8 +376,8 @@ class ContentAffiliateDialog(tk.Toplevel):
         form_actions = ttk.Frame(right)
         form_actions.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(6, 8))
         ttk.Button(form_actions, text="Lưu mẫu Content", style="Accent.TButton", command=self._save_content).pack(side="left")
-        ttk.Button(form_actions, text="⚡ Spin & Xem trước", command=self._spin_content_preview).pack(side="left", padx=(8, 0))
-        ttk.Button(form_actions, text="📋 Copy nội dung", command=self._copy_spun_content).pack(side="right")
+        ttk.Button(form_actions, text="Spin & Xem trước", command=self._spin_content_preview).pack(side="left", padx=(8, 0))
+        ttk.Button(form_actions, text="Copy nội dung", command=self._copy_spun_content).pack(side="right")
 
         ttk.Label(right, text="Kết quả Spin theo hồ sơ:", style="Muted.TLabel").grid(
             row=8, column=0, columnspan=3, sticky="w"
@@ -607,9 +607,9 @@ class ContentAffiliateDialog(tk.Toplevel):
 
         btn_row = ttk.Frame(builder)
         btn_row.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 6))
-        ttk.Button(btn_row, text="🔗 Tạo Link Tracking", style="Accent.TButton", command=self._build_tracked_url).pack(side="left")
-        ttk.Button(btn_row, text="⚡ Đẩy sang Đăng bài (1-chạm)", command=self._push_affiliate_to_publisher).pack(side="left", padx=(8, 0))
-        ttk.Button(btn_row, text="📋 Copy Link", command=self._copy_tracked_url).pack(side="right")
+        ttk.Button(btn_row, text="Tạo Link Tracking", style="Accent.TButton", command=self._build_tracked_url).pack(side="left")
+        ttk.Button(btn_row, text="Đẩy sang Đăng bài (1-chạm)", command=self._push_affiliate_to_publisher).pack(side="left", padx=(8, 0))
+        ttk.Button(btn_row, text="Copy Link", command=self._copy_tracked_url).pack(side="right")
 
         ttk.Entry(builder, textvariable=self.a_tracked_url_var, state="readonly").grid(
             row=4, column=0, columnspan=2, sticky="ew", pady=(4, 0)
@@ -789,7 +789,7 @@ class ContentAffiliateDialog(tk.Toplevel):
         media_row.grid(row=2, column=1, sticky="ew", pady=4)
         ttk.Entry(media_row, textvariable=self.pub_media_var).pack(side="left", fill="x", expand=True)
         ttk.Button(media_row, text="Chọn file…", command=self._pick_publish_media).pack(side="left", padx=(6, 0))
-        ttk.Button(media_row, text="⬇ Tải yt-dlp (Proxy)", command=self._download_ytdlp_media).pack(side="left", padx=(6, 0))
+        ttk.Button(media_row, text="Tải yt-dlp (Proxy)", command=self._download_ytdlp_media).pack(side="left", padx=(6, 0))
 
         ttk.Label(parent, text="Tiêu đề (YouTube):").grid(row=3, column=0, sticky="w", padx=(0, 8), pady=4)
         ttk.Entry(parent, textvariable=self.pub_title_var).grid(row=3, column=1, sticky="ew", pady=4)
@@ -1726,7 +1726,7 @@ class ContentAffiliateDialog(tk.Toplevel):
 
         self.analytics_batch_btn = ttk.Button(
             toolbar,
-            text="⚡ Thu thập hàng loạt",
+            text="Thu thập hàng loạt",
             command=self._collect_batch_channel_metrics,
         )
         self.analytics_batch_btn.pack(side="left", padx=(6, 0))
@@ -2090,7 +2090,7 @@ class WarmupQueueDialog(tk.Toplevel):
         cfg.columnconfigure(1, weight=1)
         cfg.columnconfigure(3, weight=1)
 
-        self._auto_match_label = "✨ Tự động theo nền tảng hồ sơ"
+        self._auto_match_label = "Tự động theo nền tảng hồ sơ"
         self.preset_var = tk.StringVar(value=self._auto_match_label)
         self.platform_var = tk.StringVar(value="Tất cả nền tảng")
         self.acc_status_var = tk.StringVar(value="Tất cả nick (trừ Checkpoint/Die)")
@@ -2163,7 +2163,7 @@ class WarmupQueueDialog(tk.Toplevel):
 
         self.cookie_robot_btn = ttk.Button(
             opts_row,
-            text="🍪 Cookie Robot (Pre-Login)",
+            text="Cookie Robot (Pre-Login)",
             command=self._select_cookie_robot_preset,
         )
         self.cookie_robot_btn.pack(side="right", padx=(0, 8))
@@ -2197,7 +2197,7 @@ class WarmupQueueDialog(tk.Toplevel):
         ttk.Spinbox(sched_bar, from_=1, to=32, textvariable=self.sched_max_var, width=4, state="readonly").pack(side="left", padx=(4, 4))
         ttk.Label(sched_bar, text="hồ sơ/ngày").pack(side="left", padx=(0, 12))
         ttk.Button(sched_bar, text="Lưu lịch", command=self._save_warmup_schedule).pack(side="left")
-        ttk.Button(sched_bar, text="🔔 Thông báo", command=self._open_notify_settings).pack(side="left", padx=(6, 0))
+        ttk.Button(sched_bar, text="Thông báo", command=self._open_notify_settings).pack(side="left", padx=(6, 0))
         ttk.Label(sched_bar, textvariable=self.sched_info_var, style="Muted.TLabel").pack(side="right")
 
         # Queue table
@@ -2237,9 +2237,9 @@ class WarmupQueueDialog(tk.Toplevel):
 
         footer = ttk.Frame(shell)
         footer.pack(fill="x")
-        self.start_btn = ttk.Button(footer, text="▶ Bắt đầu nuôi", style="Accent.TButton", command=self._start_queue)
+        self.start_btn = ttk.Button(footer, text="Bắt đầu nuôi", style="Accent.TButton", command=self._start_queue)
         self.start_btn.pack(side="left")
-        self.stop_btn = ttk.Button(footer, text="⏹ Dừng", command=self._stop_queue, state="disabled")
+        self.stop_btn = ttk.Button(footer, text="Dừng", command=self._stop_queue, state="disabled")
         self.stop_btn.pack(side="left", padx=(8, 0))
         ttk.Button(footer, text="Làm mới danh sách", command=self._refresh_queue).pack(side="left", padx=(8, 0))
         ttk.Button(footer, text="Đóng", command=self._on_close).pack(side="right")
