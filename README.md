@@ -63,11 +63,12 @@ DuzkBrowser/
 │   ├── automation/            # Đồng bộ cửa sổ, workflow, warmup, scheduler, creator ops, social, video
 │   ├── server/                # Local REST API, MCP server (duzk_mcp_server.py), config writer, notifier
 │   └── ui/                    # Giao diện dark/light theme, components và các hộp thoại chức năng
+├── requirements-lock.txt     # Phiên bản chính xác của mọi thư viện dùng để test và đóng gói
 ├── extensions/                # Extension đóng gói sẵn (cookies-manager, affiliate-clipper, cleanview-blocker)
 ├── assets/                    # Mẫu CSV nhập hồ sơ và tài nguyên tĩnh
 ├── scripts/                   # Script build & chạy ứng dụng (build_app.ps1, run_app.bat, run_debug.bat)
 ├── docs/                      # Tài liệu kiến trúc, nghiên cứu và lộ trình phát triển
-├── tests/                     # Bộ kiểm thử tự động (31 bộ test)
+├── tests/                     # Bộ kiểm thử tự động (36 bộ test)
 ├── engines/                   # (Local, gitignored) Lõi Chromium cục bộ (Fingerprint-Chromium 158, Legacy 146)
 ├── data/                      # (Local, gitignored) Hồ sơ, cookie, mật khẩu DPAPI, backup
 └── releases/                  # (Local, gitignored) Gói ZIP portable sạch dữ liệu
@@ -79,7 +80,7 @@ Yêu cầu Windows 10/11. App không chạy trên macOS hoặc Linux.
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements-lock.txt
 .\.venv\Scripts\python.exe app.py
 ```
 
