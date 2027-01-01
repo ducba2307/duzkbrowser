@@ -215,6 +215,27 @@ def check_box(widget: tk.Misc, size: int, fill: str, edge: str, mark: str | None
     return cache[key]
 
 
+def radio_button(widget: tk.Misc, size: int, fill: str, edge: str, mark: str | None) -> tk.PhotoImage:
+    """Return a round option marker with a centre dot when *mark* is a colour."""
+    size = scaled(widget, size)
+    key = ("radio", size, fill, edge, mark)
+    cache = _cache(widget)
+    if key not in cache:
+        fill_rgb, edge_rgb, mark_rgb = (_rgb(widget, color) for color in (fill, edge, mark or fill))
+        centre, gap = (size - 1) / 2, scaled(widget, 6)
+        pixels = bytearray()
+        for y in range(size):
+            for x in range(size + gap):
+                distance = ((x - centre) ** 2 + (y - centre) ** 2) ** 0.5
+                inner = min(1.0, max(0.0, size / 2 - 1 - distance))
+                dot_cover = min(1.0, max(0.0, size * 0.2 + 0.5 - distance))
+                ring = [round(e + (f - e) * inner) for e, f in zip(edge_rgb, fill_rgb)]
+                color = [round(r + (m - r) * dot_cover) for r, m in zip(ring, mark_rgb)]
+                pixels += bytes(color) + bytes([round(255 * min(1.0, max(0.0, size / 2 - distance)))])
+        cache[key] = _photo(widget, size, bytes(pixels), size + gap)
+    return cache[key]
+
+
 def app_logo_png(size: int, fill: tuple[int, int, int]) -> bytes:
     """Draw the app mark: a white D on a rounded square."""
     letter = _glyph_alpha("D", size, ("Segoe UI Semibold", "Segoe UI"), 600) if size else None

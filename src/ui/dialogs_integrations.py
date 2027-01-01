@@ -226,7 +226,7 @@ class LocalAPIDialog(tk.Toplevel):
         endpoints_text = (
             "Header bắt buộc: Authorization: Bearer <token>\n"
             "MCP Streamable HTTP: POST/GET http://127.0.0.1:<port>/mcp (batch, notification 202, tasks/*)\n"
-            "MCP Tools (46 tools): find_profiles, start/stop_profile, browser_snapshot [eN], browser_click_ref,\n"
+            "MCP Tools (53 tools): find_profiles, start/stop_profile, browser_snapshot [eN], browser_click_ref,\n"
             "  browser_type_ref, browser_extract_schema, browser_wait_for_network_idle, browser_macros,\n"
             "  browser_downloads, build_sticky_proxy, media_intake_ytdlp, run_campaign, get_async_task\n"
             "REST API Endpoints:\n"

@@ -290,7 +290,10 @@ class TkinterThemeTests(unittest.TestCase):
         for mode in ("dark", "light", "dark"):
             ui_theme.ThemeManager(mode=mode).apply(self.root)
             self.root.update()
-            self.assertIn(f"{mode}Check.indicator", str(ttk.Style(self.root).layout("TCheckbutton")))
+            style = ttk.Style(self.root)
+            self.assertIn(f"{mode}Check.indicator", str(style.layout("TCheckbutton")))
+            self.assertIn(f"{mode}Radio.indicator", str(style.layout("TRadiobutton")))
+            self.assertEqual(style.lookup("TSeparator", "lightcolor"), ui_theme.PALETTES[mode]["border"])
 
     def test_labels_and_choices_on_a_card_take_the_card_colour(self) -> None:
         card = ttk.Frame(self.root, style="Card.TFrame")

@@ -787,47 +787,40 @@ class ThemeManager:
             foreground=p["fg"],
             font=("Segoe UI Semibold", 10),
         )
-        style.configure("TSeparator", background=p["border"])
+        style.configure(
+            "TSeparator",
+            background=p["border"],
+            bordercolor=p["border"],
+            lightcolor=p["border"],
+            darkcolor=p["border"],
+        )
 
     def _draw_check_boxes(self, style: ttk.Style) -> None:
-        """Replace clam's crossed box with a tick; keep clam's box if it cannot be drawn."""
+        """Draw ticks and round markers; keep clam's own shapes if they cannot be drawn."""
         p = self.palette
-        element = f"{self._mode}Check.indicator"
         root = style.master
-        empty = ui_icons.check_box(root, 15, p["surface"], p["muted_fg"], None)
-        if empty is None:
-            return
-        if element not in style.element_names():
-            ticked = ui_icons.check_box(root, 15, p["primary"], p["primary"], "#FFFFFF")
-            off = ui_icons.check_box(root, 15, p["muted"], p["border"], None)
-            off_ticked = ui_icons.check_box(root, 15, p["muted"], p["border"], p["disabled_fg"])
-            style.element_create(
-                element,
-                "image",
-                empty,
-                ("disabled", "selected", off_ticked),
-                ("disabled", off),
-                ("selected", ticked),
-                sticky="w",
-            )
-        style.layout(
-            "TCheckbutton",
-            [
-                (
-                    "Checkbutton.padding",
-                    {
-                        "sticky": "nswe",
-                        "children": [
-                            (element, {"side": "left", "sticky": ""}),
-                            (
-                                "Checkbutton.focus",
-                                {"side": "left", "sticky": "w", "children": [("Checkbutton.label", {"sticky": "nswe"})]},
-                            ),
-                        ],
-                    },
+        for kind, draw in (("Check", ui_icons.check_box), ("Radio", ui_icons.radio_button)):
+            element = f"{self._mode}{kind}.indicator"
+            empty = draw(root, 15, p["surface"], p["muted_fg"], None)
+            if empty is None:
+                continue
+            if element not in style.element_names():
+                style.element_create(
+                    element,
+                    "image",
+                    empty,
+                    ("disabled", "selected", draw(root, 15, p["muted"], p["border"], p["disabled_fg"])),
+                    ("disabled", draw(root, 15, p["muted"], p["border"], None)),
+                    ("selected", draw(root, 15, p["primary"], p["primary"], "#FFFFFF")),
+                    sticky="w",
                 )
-            ],
-        )
+            label = (f"{kind}button.label", {"sticky": "nswe"})
+            focus = (f"{kind}button.focus", {"side": "left", "sticky": "w", "children": [label]})
+            marker = (element, {"side": "left", "sticky": ""})
+            style.layout(
+                f"T{kind}button",
+                [(f"{kind}button.padding", {"sticky": "nswe", "children": [marker, focus]})],
+            )
 
     def configure_treeview(self, tree: ttk.Treeview) -> None:
         """Apply semantic status and zebra-stripe tags on a ttk.Treeview."""

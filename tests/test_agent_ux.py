@@ -420,6 +420,8 @@ class TestLocalApiDialogAgentUx(unittest.TestCase):
                 return
 
             def do_POST(self):
+                # Unread request data makes Windows reset the connection on close.
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 if self.path == "/api/v2/affiliate/pair-code":
                     observed_auth.append(self.headers.get("Authorization", ""))
                     body = json.dumps({"ok": True, "code": "482913", "expires_in": 120}).encode("utf-8")
@@ -472,12 +474,20 @@ class TestLocalApiDialogAgentUx(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_dialog_states_the_real_number_of_tools(self) -> None:
+        import duzk_mcp_server
+
+        source = Path(dialogs_integrations.__file__).read_text(encoding="utf-8")
+        self.assertIn(f"MCP Tools ({len(duzk_mcp_server._tool_definitions())} tools)", source)
+
     def test_clipper_pairing_handles_404_endpoint_gracefully(self) -> None:
         class _NotFoundHandler(BaseHTTPRequestHandler):
             def log_message(self, format, *args):
                 return
 
             def do_POST(self):
+                # Unread request data makes Windows reset the connection on close.
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 self.send_response(404)
                 self.end_headers()
 
